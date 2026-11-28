@@ -1,5 +1,6 @@
 //! The host's cameras, as libcamera's GStreamer device provider sees them.
 
+use std::cmp::Reverse;
 use std::sync::Once;
 
 use gstreamer as gst;
@@ -23,6 +24,8 @@ pub struct Camera {
     pub facing: u32,
     /// libcamera `Rotation`, Android's `SENSOR_ORIENTATION`.
     pub rotation: u32,
+    /// libcamera `PixelArrayArea`, width times height; 0 without one.
+    pub pixels: u64,
     pub sizes: Vec<(u32, u32)>,
 }
 
@@ -64,16 +67,22 @@ pub fn cameras() -> Probe {
                 id: device.display_name().to_string(),
                 facing: facing(&properties),
                 rotation: int("api.libcamera.Rotation").unwrap_or(0) % 360,
+                pixels: pixels(&properties),
                 sizes: sizes(&device.caps()?),
             };
             eprintln!("deckard-camera: {camera:?}");
             (!camera.sizes.is_empty()).then_some(camera)
         })
         .collect();
-    cameras.sort_by_key(|camera| match camera.facing {
-        1 => 0,
-        0 => 1,
-        _ => 2,
+    // Android opens the first back camera, so the main one, the largest sensor,
+    // goes first; libcamera's order changes from boot to boot.
+    cameras.sort_by_key(|camera| {
+        let side = match camera.facing {
+            1 => 0,
+            0 => 1,
+            _ => 2,
+        };
+        (side, Reverse(camera.pixels))
     });
     Probe {
         cameras,
@@ -88,6 +97,23 @@ fn facing(properties: &gst::StructureRef) -> u32 {
         Ok("Back") => 1,
         _ => 2,
     }
+}
+
+/// libcamera's `PixelArrayArea`, which libcamerasrc's provider gives as
+/// `< x, y, width, height >`.
+fn pixels(properties: &gst::StructureRef) -> u64 {
+    let Ok(area) = properties.get::<gst::Array>("api.libcamera.PixelArrayArea") else {
+        return 0;
+    };
+    let side = |index: usize| {
+        area.as_slice()
+            .get(index)
+            .and_then(|value| value.get::<i32>().ok())
+            .and_then(|value| u64::try_from(value).ok())
+    };
+    side(2)
+        .zip(side(3))
+        .map_or(0, |(width, height)| width * height)
 }
 
 /// The `FORMAT` sizes `caps` offers within the cap: each fixed size, and for a
