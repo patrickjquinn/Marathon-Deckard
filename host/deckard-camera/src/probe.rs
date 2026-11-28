@@ -1,5 +1,7 @@
 //! The host's cameras, as libcamera's GStreamer device provider sees them.
 
+use std::sync::Once;
+
 use gstreamer as gst;
 use gstreamer::prelude::*;
 
@@ -39,7 +41,9 @@ pub fn cameras() -> Probe {
     let Some(provider) =
         gst::DeviceProviderFactory::find("libcameraprovider").and_then(|factory| factory.get())
     else {
-        eprintln!("deckard-camera: no libcamera GStreamer provider");
+        // Android asks again every 2 s while it has no camera.
+        static MISSING: Once = Once::new();
+        MISSING.call_once(|| eprintln!("deckard-camera: no libcamera GStreamer provider"));
         return Probe {
             cameras: Vec::new(),
             listed: false,
