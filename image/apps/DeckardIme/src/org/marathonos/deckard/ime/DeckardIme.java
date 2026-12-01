@@ -27,6 +27,8 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
     private Bridge bridge;
     private int coveredPx;
     private boolean editing;
+    // The shell answered this show with no keyboard (a hardware keyboard).
+    private boolean shellDeclined;
     private int selStart = -1;
     private int selEnd = -1;
     private ContentType contentType = ContentType.of(InputType.TYPE_CLASS_TEXT);
@@ -81,6 +83,7 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
 
     @Override
     public boolean onShowInputRequested(int flags, boolean configChange) {
+        shellDeclined = false;
         if (!editing && getCurrentInputEditorInfo() != null && getCurrentInputConnection() != null) {
             editing = true;
             sendStart(getCurrentInputEditorInfo());
@@ -89,6 +92,15 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
         if (editing)
             bridge.send(message("show"));
         return true;
+    }
+
+    // The shell can answer before Android shows the window. Shown anyway, the
+    // invisible keyboard would take the next back for itself.
+    @Override
+    public void onWindowShown() {
+        super.onWindowShown();
+        if (editing && shellDeclined)
+            requestHideSelf(0);
     }
 
     @Override
@@ -248,6 +260,7 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
         getWindow().getWindow().getDecorView().requestLayout();
         if (!editing)
             return;
+        shellDeclined = px == 0;
         if (px > 0 && !isInputViewShown())
             requestShowSelf(0);
         else if (px == 0 && isInputViewShown())
