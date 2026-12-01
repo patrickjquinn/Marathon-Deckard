@@ -1,0 +1,93 @@
+From 4922cb38d4b228362b43c1e70594d45b84cdddd0 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Tue, 1 Dec 2026 20:34:00 +0000
+Subject: [PATCH 5/5] hwcomposer: Back off reconnecting while each connection
+ dies at once
+
+When the host compositor ends every new connection (a protocol error the
+HAL repeats each frame), the HAL tore down and rebuilt every window and
+buffer about twice a second, and hwc_set slept 0.5 s on SurfaceFlinger's
+present each time.
+
+Count the reconnects whose connection lived under 2 s and wait 0.5 s,
+doubling to 32 s, before the next; hwc_set consumes frames meanwhile as
+when it is parked, without sleeping.
+---
+ hwcomposer/hwcomposer.cpp  |  4 +++-
+ hwcomposer/wayland-hwc.cpp | 18 ++++++++++++++----
+ hwcomposer/wayland-hwc.h   |  7 +++++++
+ 3 files changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 381cae5..c00e936 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -897,7 +897,9 @@ static int hwc_set(struct hwc_composer_device_1* dev,size_t numDisplays,
+             /* frame_has_content skips close-pending tasks, so a stale mark
+              * on the only visible task would also block reconnecting. */
+             pdev->display->expire_closing_marks();
+-            if (!frame_has_content(pdev, contents)) {
++            const bool backing_off =
++                    std::chrono::steady_clock::now() < pdev->display->ctl->reconnect_not_before;
++            if (backing_off || !frame_has_content(pdev, contents)) {
+                 /* Parked with nothing to map. Without WMS events the
+                  * close-pending marks are only cleared by
+                  * cleanup_stale_windows, which never runs while parked, so a
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 7949aa5..076322f 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -3712,11 +3712,20 @@ static void reset_wayland_globals(struct wl_conn *conn) {
+ static void wl_conn_reconnect_backoff(struct wl_conn *conn) {
+     struct timespec now;
+     clock_gettime(CLOCK_MONOTONIC, &now);
+-    if (conn->last_reconnect.tv_sec && now.tv_sec - conn->last_reconnect.tv_sec < 2) {
+-        ALOGE("wl_conn_reconnect: reconnecting again within 2s, backing off");
+-        usleep(500 * 1000);
+-    }
++    if (conn->last_reconnect.tv_sec && conn->died_at.tv_sec - conn->last_reconnect.tv_sec < 2)
++        conn->quick_reconnects = std::min(conn->quick_reconnects + 1, 7u);
++    else
++        conn->quick_reconnects = 0;
+     conn->last_reconnect = now;
++    /* While every new connection dies at once, wait 0.5 s doubling to 32 s
++     * before the next: each cycle rebuilds every window and buffer. */
++    const auto delay = conn->quick_reconnects
++            ? std::chrono::milliseconds(500 << (conn->quick_reconnects - 1))
++            : std::chrono::milliseconds(0);
++    if (conn->quick_reconnects)
++        ALOGE("wl_conn_reconnect: the connection died within 2s (%u in a row); the next try waits %lld ms",
++              conn->quick_reconnects, (long long)delay.count());
++    conn->reconnect_not_before = std::chrono::steady_clock::now() + delay;
+ }
+ 
+ static void wl_conn_reconnect(struct wl_conn *conn) {
+@@ -3787,6 +3796,7 @@ static void* wl_conn_thread(void* data) {
+         if (wl_display_dispatch(conn->display) != -1)
+             continue;
+ 
++        clock_gettime(CLOCK_MONOTONIC, &conn->died_at);
+         conn->wl_alive = false;
+ 
+         /* Torn down on purpose, or a task connection whose session is simply
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index 7c3e106..fb86df8 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -306,6 +306,13 @@ struct wl_conn {
+     sem_t reconnect_resume;
+     /* Last reconnect, for the retry backoff. */
+     struct timespec last_reconnect {};
++    /* Reconnects in a row whose connection died within 2 s, and the time
++     * before which hwc_set does not try again (it consumes frames meanwhile,
++     * never sleeping on SurfaceFlinger's present). */
++    unsigned quick_reconnects = 0;
++    /* When the dispatch thread saw the connection drop (before wl_alive). */
++    struct timespec died_at {};
++    std::chrono::steady_clock::time_point reconnect_not_before {};
+ 
+     /* False between wl_display_disconnect and the next successful connect:
+      * every proxy made on this connection is already freed. A wl_conn is
+-- 
+2.55.0
+

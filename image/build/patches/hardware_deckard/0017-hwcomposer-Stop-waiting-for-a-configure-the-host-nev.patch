@@ -1,0 +1,67 @@
+From 6e5e41c0568228d7ea1714e45d84facb1cd77391 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Tue, 1 Dec 2026 21:08:27 +0000
+Subject: [PATCH] hwcomposer: Stop waiting for a configure the host never sends
+
+window::create waited for the new window's first configure with
+wl_display_roundtrip in a loop, from hwc_set with windowsMutex held. A
+host that does not show the window never sends one: Marathon refuses an
+app it is not launching. The loop then ran for good, blocking
+SurfaceFlinger's present, and the events each roundtrip left queued for
+the wayland thread, itself waiting for windowsMutex, grew the HAL by
+about 20 MB a second (to 1 GB in 40 s on the Jolla).
+
+Wait at most 500 ms. Until the configure arrives the window takes no
+buffer, as xdg-shell requires; its frames are dropped and their fences
+closed.
+---
+ hwcomposer/hwcomposer.cpp  |  3 ++-
+ hwcomposer/wayland-hwc.cpp | 18 ++++++++++++++----
+ 2 files changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index c00e936..d499b4f 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -682,7 +682,8 @@ int apply_hwc_layer_to_window(deckard_hwc_composer_device_1 *pdev, hwc_layer_1 *
+      * Attaching it blanks every card, which is what users report as "the
+      * screen turns black after a few seconds". Keep the last real frame
+      * attached until we wake instead. */
+-    if (pdev->display->dozing.load()) {
++    /* Not configured yet (see window::create): xdg-shell forbids a buffer. */
++    if (pdev->display->dozing.load() || !window->configured) {
+         hwc_layer->releaseFenceFd = -1;
+         if (hwc_layer->acquireFenceFd != -1) {
+             close(hwc_layer->acquireFenceFd);
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 076322f..6a89cbc 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -1122,10 +1122,20 @@ window::create(struct wl_conn *conn, bool use_subsurfaces, std::string appID, st
+ 
+     wl_surface_commit(window->surface);
+     if (sync_configure) {
+-        // Wait for first configure event
+-        do {
+-            wl_display_roundtrip(conn->display);
+-        } while (!window->configured);
++        /* Wait for the first configure, but not forever: a host that does not
++         * show the window (Marathon refusing an app it is not launching)
++         * never sends one, and this loop, holding windowsMutex and blocking
++         * SurfaceFlinger's present, ran until the events it left queued for
++         * the blocked wayland thread filled gigabytes. Until it arrives the
++         * window takes no buffer (xdg-shell forbids it). */
++        const auto give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
++        while (!window->configured && std::chrono::steady_clock::now() < give_up) {
++            if (wl_display_roundtrip(conn->display) < 0)
++                break;
++        }
++        if (!window->configured)
++            ALOGW("no configure for %s#%s within 500 ms; it shows once one arrives",
++                  window->appID.c_str(), window->taskID.c_str());
+     } else {
+         wl_display_flush(conn->display);
+     }
+-- 
+2.55.0
+

@@ -1,0 +1,272 @@
+From d12059593be35945c7784e67fb72d4279dccd342 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Fri, 6 Nov 2026 12:58:36 +0000
+Subject: [PATCH 1/5] hwcomposer: Stop the vsync timer while nothing wants
+ vsync
+
+The vsync thread slept to the next vsync and woke at the panel rate for
+as long as the HAL ran, whether or not SurfaceFlinger had vsync enabled
+and whether or not the display was on: 71 wakeups a second on the
+Zinwa Q25 (70.98 Hz panel) with the screen off and no Android app open.
+It now waits on a condition variable while vsync is off or the display
+is powered off, and eventControl, setPowerMode, frame requests and the
+task-streams mode wake it. The ~1 Hz task-streams nudge keeps a 1 s
+timed wait, only while that mode is active.
+
+Vsync starts disabled, as HWC1 and HWC2 specify. Starting enabled left
+the HAL delivering vsync that SurfaceFlinger had never asked for and
+whose cached state (DISABLE) stops it from ever calling eventControl(0).
+
+setPowerMode was a no-op. It now records the mode, delivers no vsync
+while the display is off, and sets the screen_on/dozing belief that
+update_screen_power acts on from Android's real power state, so a sleep
+or wake that did not come from the HAL's own key injection (the host's
+cmd power, DeckardService's wakeUp on launch) no longer leaves the HAL
+believing the opposite.
+---
+ hwcomposer/hwcomposer.cpp  | 88 ++++++++++++++++++++++++--------------
+ hwcomposer/hwcomposer.h    |  1 +
+ hwcomposer/wayland-hwc.cpp | 21 +++++++--
+ hwcomposer/wayland-hwc.h   |  5 +++
+ 4 files changed, 81 insertions(+), 34 deletions(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index a0418ce..1c7ec4b 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -253,6 +253,7 @@ namespace {
+             return;
+         pdev->display->task_streams_active = active;
+         property_set("deckard.task_streams_active", active ? "1" : "0");
++        wake_vsync_thread(pdev->display);
+         ALOGI("task streams mode %s", active ? "active" : "inactive");
+         /* The modes that take over clear display->windows from the compose
+          * thread, which would destroy task windows under their own live
+@@ -382,58 +383,67 @@ static long time_to_sleep_to_next_vsync(struct timespec *rt, uint64_t last_vsync
+     return next_vsync - now;
+ }
+ 
++static bool vsync_wanted(deckard_hwc_composer_device_1 *pdev) {
++    return pdev->vsync_callback_enabled && pdev->power_mode != HWC_POWER_MODE_OFF;
++}
++
+ static void* hwc_vsync_thread(void* data) {
+     auto *pdev = static_cast<deckard_hwc_composer_device_1 *>(data);
++    auto *display = pdev->display;
+     setpriority(PRIO_PROCESS, 0, HAL_PRIORITY_URGENT_DISPLAY);
+ 
++    auto last_nudge = std::chrono::steady_clock::now();
+     struct timespec rt;
+-    if (clock_gettime(CLOCK_MONOTONIC, &rt) == -1) {
+-        ALOGE("%s:%d error in vsync thread clock_gettime: %s",
+-              __FILE__, __LINE__, strerror(errno));
+-    }
+-    bool vsync_enabled = false;
+-
+-    struct timespec wait_time;
+-    wait_time.tv_sec = 0;
+-    wait_time.tv_nsec = time_to_sleep_to_next_vsync(&rt, pdev->last_vsync_ns, pdev->vsync_period_ns);
+ 
+     while (true) {
+-        ATRACE_BEGIN("hwc_vsync_thread");
+-        int err = nanosleep(&wait_time, NULL);
+-        if (err == -1) {
+-            if (errno == EINTR) {
+-                break;
++        if (!vsync_wanted(pdev) && !display->want_frame) {
++            /* Nothing to deliver: no timer until eventControl, setPowerMode
++             * or a frame request wakes us. */
++            auto busy = [&] { return vsync_wanted(pdev) || display->want_frame; };
++            std::unique_lock lock(display->vsync_mutex);
++            if (display->task_streams_active)
++                display->vsync_cond.wait_for(lock, std::chrono::seconds(1), busy);
++            else
++                display->vsync_cond.wait(lock, busy);
++        } else {
++            if (clock_gettime(CLOCK_MONOTONIC, &rt) == -1) {
++                ALOGE("%s:%d error in vsync thread clock_gettime: %s",
++                      __FILE__, __LINE__, strerror(errno));
++            }
++            struct timespec wait_time;
++            wait_time.tv_sec = 0;
++            wait_time.tv_nsec = time_to_sleep_to_next_vsync(&rt, pdev->last_vsync_ns, pdev->vsync_period_ns);
++            if (nanosleep(&wait_time, NULL) == -1) {
++                if (errno == EINTR)
++                    break;
++                ALOGE("error in vsync thread: %s", strerror(errno));
++                continue;
+             }
+-            ATRACE_END();
+-            ALOGE("error in vsync thread: %s", strerror(errno));
+-            continue;
+         }
++        ATRACE_BEGIN("hwc_vsync_thread");
+ 
+         // ~1 Hz; the vsync tick outlives SF's compose loop.
+-        static unsigned tick = 0;
+-        if (++tick % 60 == 0)
++        auto now = std::chrono::steady_clock::now();
++        if (now - last_nudge >= std::chrono::seconds(1)) {
++            last_nudge = now;
+             nudge_stale_task_streams_mode(pdev);
++        }
+ 
+         /* A reactivated card asked for a composition (see display::want_frame).
+          * Doing it here keeps procs->invalidate off the wayland thread. */
+         if (pdev->procs && pdev->procs->invalidate
+-                && pdev->display->want_frame.exchange(false))
++                && display->want_frame.exchange(false))
+             pdev->procs->invalidate(pdev->procs);
+ 
+-        vsync_enabled = pdev->vsync_callback_enabled;
++        if (!vsync_wanted(pdev) || !pdev->procs || !pdev->procs->vsync) {
++            ATRACE_END();
++            continue;
++        }
+ 
+         if (clock_gettime(CLOCK_MONOTONIC, &rt) == -1) {
+             ALOGE("%s:%d error in vsync thread clock_gettime: %s",
+                   __FILE__, __LINE__, strerror(errno));
+         }
+-
+-        wait_time.tv_nsec = time_to_sleep_to_next_vsync(&rt, pdev->last_vsync_ns, pdev->vsync_period_ns);
+-
+-        if (!vsync_enabled || !pdev->procs || !pdev->procs->vsync) {
+-            ATRACE_END();
+-            continue;
+-        }
+-
+         int64_t timestamp = (uint64_t)rt.tv_sec * 1e9 + rt.tv_nsec;
+         pdev->procs->vsync(pdev->procs, 0, timestamp);
+         ATRACE_END();
+@@ -973,6 +983,7 @@ static int hwc_event_control(struct hwc_composer_device_1* dev, int disp,
+     switch (event) {
+         case HWC_EVENT_VSYNC:
+             pdev->vsync_callback_enabled = enabled;
++            wake_vsync_thread(pdev->display);
+             return 0;
+         default:
+             // unsupported event
+@@ -981,7 +992,21 @@ static int hwc_event_control(struct hwc_composer_device_1* dev, int disp,
+     }
+ }
+ 
+-static int hwc_set_power_move(struct hwc_composer_device_1 *dev __unused, int disp __unused, int mode __unused) {
++static int hwc_set_power_move(struct hwc_composer_device_1 *dev, int disp, int mode) {
++    auto *pdev = static_cast<deckard_hwc_composer_device_1 *>(dev);
++    if (disp != HWC_DISPLAY_PRIMARY)
++        return 0;
++    pdev->power_mode = mode;
++    ALOGI("power mode %d", mode);
++    /* Android's own power state, whoever changed it (our keys, the host's
++     * cmd power, an app's wake lock): update_screen_power acts on edges of
++     * this belief, and frames are withheld while it says asleep. */
++    if (mode == HWC_POWER_MODE_NORMAL || mode == HWC_POWER_MODE_OFF) {
++        std::scoped_lock lock(pdev->display->windowsMutex);
++        pdev->display->screen_on = mode == HWC_POWER_MODE_NORMAL;
++        pdev->display->dozing.store(mode == HWC_POWER_MODE_OFF);
++    }
++    wake_vsync_thread(pdev->display);
+     return 0;
+ }
+ 
+@@ -1269,7 +1294,8 @@ static int hwc_open(const struct hw_module_t* module, const char* name,
+         first_window.reset();
+     }
+ 
+-    pdev->vsync_callback_enabled = true;
++    // Off until SurfaceFlinger enables it, as HWC1 and HWC2 specify.
++    pdev->vsync_callback_enabled = false;
+     if (pdev->display->refresh > 1000 && pdev->display->refresh < 1000000)
+         pdev->vsync_period_ns = 1000 * 1000 * 1000 / (pdev->display->refresh / 1000);
+ 
+diff --git a/hwcomposer/hwcomposer.h b/hwcomposer/hwcomposer.h
+index f406a76..c7dc62b 100644
+--- a/hwcomposer/hwcomposer.h
++++ b/hwcomposer/hwcomposer.h
+@@ -71,6 +71,7 @@ struct deckard_hwc_composer_device_1 : hwc_composer_device_1_t {
+     std::map<std::string, std::vector<std::string>> blacklisted_apps;
+ 
+     std::atomic<bool> vsync_callback_enabled;
++    std::atomic<int> power_mode {HWC_POWER_MODE_NORMAL};
+     /* Counts compositions (hwc_set), for buffers to know whether they were
+      * in the one before. */
+     uint64_t compositions = 1;
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 277d8ae..9f9cc14 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -371,13 +371,28 @@ request_frame(struct display *display)
+ {
+     if (display->windowsMutex.held_by_caller()) {
+         ALOGE("request_frame with windowsMutex held; deferring to the vsync thread");
+-        display->want_frame.store(true);
++        ask_for_frame(display);
+         return;
+     }
+     if (display->procs && display->procs->invalidate)
+         display->procs->invalidate(display->procs);
+ }
+ 
++void
++wake_vsync_thread(struct display *display)
++{
++    { std::scoped_lock lock(display->vsync_mutex); }
++    display->vsync_cond.notify_one();
++}
++
++/* For the vsync thread to invalidate; see display::want_frame. */
++void
++ask_for_frame(struct display *display)
++{
++    display->want_frame.store(true);
++    wake_vsync_thread(display);
++}
++
+ void
+ do_hotplug(struct display *display) {
+     if (display->ctl->touch) {
+@@ -623,7 +638,7 @@ xdg_toplevel_handle_configure(void *data, struct xdg_toplevel *,
+          * guaranteed to produce a frame. Ask for one, and let the next
+          * background freeze again from scratch. The snapshot buffer itself
+          * stays: it is what is on screen until a live layer replaces it. */
+-        display->want_frame.store(true);
++        ask_for_frame(display);
+         window->snapshot_unavailable = false;
+         window->snapshot_file_attempts = 0;
+     } else if (is_activated) {
+@@ -3938,7 +3953,7 @@ static void open_task_conn(struct display *display, uint32_t taskId)
+              * Through want_frame: invalidate takes the adapter mutex, which a
+              * presenting hwc_set already holds while it waits for
+              * windowsMutex -- calling it here would deadlock both. */
+-            display->want_frame.store(true);
++            ask_for_frame(display);
+             return;
+         }
+         ALOGI("task %u: dropping the connection just opened, %s", taskId, discard);
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index e91e640..c473714 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -455,6 +455,8 @@ void drop_all_task_conns(struct display *display);
+ /* Asks SurfaceFlinger for a composition. The only safe way to invalidate off
+  * the vsync thread; see the comment on the implementation. */
+ void request_frame(struct display *display);
++void ask_for_frame(struct display *display);
++void wake_vsync_thread(struct display *display);
+ 
+ /* Recompute host-side visibility and flip Android screen power to match.
+  * Defined in wayland-hwc.cpp. */
+@@ -809,6 +811,9 @@ struct display {
+      * to be requested. Consumed on the vsync thread -- procs->invalidate on
+      * the wayland thread can deadlock against a presenting hwc_set. */
+     std::atomic<bool> want_frame {false};
++    // The vsync thread waits on this while it has nothing to deliver.
++    std::mutex vsync_mutex;
++    std::condition_variable vsync_cond;
+ 
+     /* Task whose card Android brought to front before the card existed.
+      * Guarded by windowsMutex; see note_pending_raise. */
+-- 
+2.55.0
+

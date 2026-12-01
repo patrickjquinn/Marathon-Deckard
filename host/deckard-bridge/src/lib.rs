@@ -17,6 +17,7 @@ pub mod runtime;
 pub mod sharing;
 pub mod shell_sync;
 pub mod storage;
+pub mod tripwire;
 pub mod watchdog;
 
 use zbus::runtime::traits::TaskHandle as _;

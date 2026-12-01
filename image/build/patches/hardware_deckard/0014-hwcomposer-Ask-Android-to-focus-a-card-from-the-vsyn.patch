@@ -1,0 +1,87 @@
+From 7bd379f53fcba6b186e5d1641e0a28c1fc24c627 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Tue, 1 Dec 2026 20:33:47 +0000
+Subject: [PATCH 3/5] hwcomposer: Ask Android to focus a card from the vsync
+ thread
+
+Opening an app while Android turned its display hung Android until its
+watchdog restarted it. window::create pumps the new card's configure from
+hwc_set with windowsMutex held; the configure's ACTIVATED edge called
+setFocusedTask, which waits for the window manager's lock. The window
+manager, holding that lock in finishHoldScreenUpdate, was calling
+setIdleInhibit, which waits for windowsMutex. SurfaceFlinger's present
+waited on hwc_set, and the watchdog fired on the window manager.
+
+Record the task and let the vsync thread make the call, holding no lock
+of the HAL's, as reassert_task_focus already refuses to call it off the
+wayland thread.
+---
+ hwcomposer/hwcomposer.cpp  | 11 ++++++++---
+ hwcomposer/wayland-hwc.cpp |  3 ++-
+ hwcomposer/wayland-hwc.h   |  6 ++++++
+ 3 files changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 655b503..dc08322 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -411,10 +411,12 @@ static void* hwc_vsync_thread(void* data) {
+     struct timespec rt;
+ 
+     while (true) {
+-        if (!vsync_wanted(pdev) && !display->want_frame) {
++        if (!vsync_wanted(pdev) && !display->want_frame && display->focus_request < 0) {
+             /* Nothing to deliver: no timer until eventControl, setPowerMode
+-             * or a frame request wakes us. */
+-            auto busy = [&] { return vsync_wanted(pdev) || display->want_frame; };
++             * or a frame or focus request wakes us. */
++            auto busy = [&] {
++                return vsync_wanted(pdev) || display->want_frame || display->focus_request >= 0;
++            };
+             std::unique_lock lock(display->vsync_mutex);
+             if (display->task_streams_active)
+                 display->vsync_cond.wait_for(lock, std::chrono::seconds(1), busy);
+@@ -444,6 +446,9 @@ static void* hwc_vsync_thread(void* data) {
+             nudge_stale_task_streams_mode(pdev);
+         }
+ 
++        if (int task = display->focus_request.exchange(-1); task >= 0 && display->task != nullptr)
++            display->task->setFocusedTask(task);
++
+         /* A reactivated card asked for a composition (see display::want_frame).
+          * Doing it here keeps procs->invalidate off the wayland thread. */
+         if (pdev->procs && pdev->procs->invalidate
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 9f9cc14..7949aa5 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -632,7 +632,8 @@ xdg_toplevel_handle_configure(void *data, struct xdg_toplevel *,
+         && window->taskID != "none" && window->taskID != "0") {
+         ALOGI("ACTIVATED edge for %s#%s -> setFocusedTask",
+               window->appID.c_str(), window->taskID.c_str());
+-        display->task->setFocusedTask(stoi(window->taskID));
++        display->focus_request.store(stoi(window->taskID));
++        wake_vsync_thread(display);
+         /* The card is showing a frozen frame and setFocusedTask is a no-op
+          * for a task that is already top and resumed, so nothing here is
+          * guaranteed to produce a frame. Ask for one, and let the next
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index c473714..7c3e106 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -811,6 +811,12 @@ struct display {
+      * to be requested. Consumed on the vsync thread -- procs->invalidate on
+      * the wayland thread can deadlock against a presenting hwc_set. */
+     std::atomic<bool> want_frame {false};
++    /* Task an activated card asks Android to focus, -1 for none. Consumed on
++     * the vsync thread: a configure can be dispatched from hwc_set with
++     * windowsMutex held (window::create pumps it), and setFocusedTask there
++     * waits for the window manager's lock while the window manager, holding
++     * it, waits in setIdleInhibit for windowsMutex. */
++    std::atomic<int> focus_request {-1};
+     // The vsync thread waits on this while it has nothing to deliver.
+     std::mutex vsync_mutex;
+     std::condition_variable vsync_cond;
+-- 
+2.55.0
+

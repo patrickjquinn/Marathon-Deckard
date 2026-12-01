@@ -129,6 +129,8 @@ final class HostLink {
             MediaScan.handle(m);
         else if ("perm_answer".equals(m.optString("t")))
             PermissionPrompts.handle(m);
+        else if ("rotation".equals(m.optString("t")))
+            Rotation.handle(m);
     }
 
     private void onDisconnected() {

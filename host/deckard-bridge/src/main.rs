@@ -397,6 +397,7 @@ fn main() -> Result<(), Error> {
     let ime_bus = bus.clone();
     thread::spawn(move || ime::serve(&ime_events, &ime_handle, &ime_bus));
     deckard_bridge::spawn("IME socket failed", move || ime_channel.run());
+    deckard_bridge::tripwire::spawn();
     let evidence = Path::new("/usr/libexec/deckard-boot-evidence");
     let evidence = evidence
         .exists()

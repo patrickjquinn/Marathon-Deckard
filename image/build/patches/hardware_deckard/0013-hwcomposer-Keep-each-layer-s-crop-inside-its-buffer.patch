@@ -1,0 +1,67 @@
+From c5b39e9c9b4125673dff90d7991f522d27c5488c Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Tue, 1 Dec 2026 20:33:36 +0000
+Subject: [PATCH 2/5] hwcomposer: Keep each layer's crop inside its buffer
+
+A layer cropped to nothing (a letterbox or rotation transition) gave
+wp_viewport a 1x1 source at the buffer's right edge, outside the buffer:
+"source 1031,0, 1x1 extends outside attached buffer 1031x2120". The
+compositor ends the connection over that, and the HAL reconnected and
+rebuilt every window and buffer, again and again while the layer stayed.
+
+Clamp the crop into the attached buffer, at least a pixel each way,
+in the turned copy's space for a drawn copy and in the transformed
+buffer's otherwise.
+---
+ hwcomposer/hwcomposer.cpp | 26 +++++++++++++++++++++++---
+ 1 file changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 1c7ec4b..655b503 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -113,6 +113,21 @@ namespace {
+         };
+     }
+ 
++    /* `crop` kept inside a buffer of width x height, at least one pixel each
++     * way: wp_viewport's source must lie in the buffer, or the compositor
++     * ends the connection. A layer cropped to nothing during a rotation or
++     * letterbox transition gave (1031, 0, 1x1) on a 1031-wide buffer. */
++    hwc_frect_t crop_in_buffer(hwc_frect_t crop, float width, float height) {
++        const float left = std::clamp(crop.left, 0.0f, std::max(0.0f, width - 1));
++        const float top = std::clamp(crop.top, 0.0f, std::max(0.0f, height - 1));
++        return hwc_frect_t {
++            .left = left,
++            .top = top,
++            .right = std::clamp(crop.right, left + 1, std::max(left + 1, width)),
++            .bottom = std::clamp(crop.bottom, top + 1, std::max(top + 1, height))
++        };
++    }
++
+     /* Buffers of the layers showing: a few per window, a few per video. */
+     constexpr size_t kMaxCachedBuffers = 64;
+ 
+@@ -600,11 +615,16 @@ static int apply_hwc_layer_to_surface_context(deckard_hwc_composer_device_1 *pde
+             buf->converted ? 0 : hwc_layer->transform));
+     // Scaling can only be supported correctly with wp_viewport
+     if (surface_context.viewport) {
++        const uint32_t turn = buf->converted ? buf->metadata.transform : hwc_layer->transform;
++        const float width = (turn & HWC_TRANSFORM_ROT_90) ? buf->metadata.height : buf->metadata.width;
++        const float height = (turn & HWC_TRANSFORM_ROT_90) ? buf->metadata.width : buf->metadata.height;
+         if (buf->converted)
+-            surface_context.set_crop(crop_in_copy(hwc_layer->sourceCropf, buf->metadata.transform,
+-                                                  buf->metadata.width, buf->metadata.height));
++            surface_context.set_crop(crop_in_buffer(crop_in_copy(hwc_layer->sourceCropf, buf->metadata.transform,
++                                                                 buf->metadata.width, buf->metadata.height),
++                                                    width, height));
+         else
+-            surface_context.set_crop(rect_apply_transform(hwc_layer->sourceCropf, hwc_layer->transform));
++            surface_context.set_crop(crop_in_buffer(rect_apply_transform(hwc_layer->sourceCropf, hwc_layer->transform),
++                                                    width, height));
+         surface_context.set_display_frame(hwc_layer->displayFrame, pdev->display->scale);
+     } else {
+         surface_context.set_buffer_scale(pdev->display->scale);
+-- 
+2.55.0
+

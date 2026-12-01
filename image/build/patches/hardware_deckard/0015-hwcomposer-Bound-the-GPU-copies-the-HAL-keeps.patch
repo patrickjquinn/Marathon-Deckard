@@ -1,0 +1,107 @@
+From ffa27b4dc19df5313ee6a89fa79a48b271eee6fc Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Tue, 1 Dec 2026 20:33:55 +0000
+Subject: [PATCH 4/5] hwcomposer: Bound the GPU copies the HAL keeps
+
+Twice on the Jolla the composer grew to 2-3 GB within minutes, starving
+the phone. Two paths kept copies without bound:
+
+- The wl_buffer cache was trimmed only when the layer set's geometry
+  changed. A layer whose buffers came under new handles without an
+  allocator id added an entry each frame, with a full-size GPU copy
+  (about 9 MB) when it was YUV or turned, for as long as the geometry
+  held. Trim it on every frame, to 64 entries and 128 MB of copies.
+- A released copy's EGL images, which keep its memory, were freed only
+  by the next conversion. When an app stopped showing video or turned
+  layers, its last copies stayed. The EGL thread now frees them at
+  least once a second.
+---
+ hwcomposer/egl-tools.cpp  | 11 ++++++++++-
+ hwcomposer/hwcomposer.cpp | 29 +++++++++++++++++++++++++++--
+ 2 files changed, 37 insertions(+), 3 deletions(-)
+
+diff --git a/hwcomposer/egl-tools.cpp b/hwcomposer/egl-tools.cpp
+index cb8f897..e47cb56 100644
+--- a/hwcomposer/egl-tools.cpp
++++ b/hwcomposer/egl-tools.cpp
+@@ -287,7 +287,16 @@ void* egl_loop(void* data) {
+     egl_init(display);
+ 
+     while (true) {
+-        sem_wait(&display->egl_go);
++        /* Released copies are freed here at least once a second: only a
++         * conversion used to free them, so the last copies of an app that
++         * stopped showing video or a turned layer stayed allocated. */
++        struct timespec deadline;
++        clock_gettime(CLOCK_REALTIME, &deadline);
++        deadline.tv_sec += 1;
++        if (sem_timedwait(&display->egl_go, &deadline) != 0) {
++            free_released(display->egl_dpy);
++            continue;
++        }
+         for (auto const& f : display->egl_work_queue) {
+             f();
+         }
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index dc08322..381cae5 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -18,6 +18,7 @@
+ #include "hwcomposer.h"
+ 
+ #include <algorithm>
++#include <set>
+ #include <utility>
+ 
+ #include <errno.h>
+@@ -130,6 +131,27 @@ namespace {
+ 
+     /* Buffers of the layers showing: a few per window, a few per video. */
+     constexpr size_t kMaxCachedBuffers = 64;
++    /* Copies (YUV frames, turned layers) are full-size GPU buffers: about
++     * 9 MB each on a 1080p-class panel. */
++    constexpr size_t kMaxCachedCopyBytes = 128u << 20;
++
++    template <typename Map>
++    void trim_buffer_cache(Map &cache) {
++        if (cache.size() > kMaxCachedBuffers) {
++            cache.clear();
++            return;
++        }
++        size_t copy_bytes = 0;
++        std::set<const buffer *> seen;
++        for (const auto &[handle, buf] : cache) {
++            if (buf->converted && seen.insert(buf.get()).second)
++                copy_bytes += size_t(copy_width(buf->metadata)) * copy_height(buf->metadata) * 4;
++        }
++        if (copy_bytes > kMaxCachedCopyBytes) {
++            ALOGW("buffer cache holds %zu MB of copies; dropping it", copy_bytes >> 20);
++            cache.clear();
++        }
++    }
+ 
+     std::shared_ptr<buffer> find_cached_buffer(deckard_hwc_composer_device_1 *pdev, const buffer_metadata &metadata, buffer_handle_t handle) {
+         auto it = pdev->display->ctl->buffer_map.find(handle);
+@@ -939,14 +961,17 @@ static int hwc_set(struct hwc_composer_device_1* dev,size_t numDisplays,
+             ALOGI("geometry changed #%u, layer set changed: %s", geom_count, names.c_str());
+             last_names = names;
+             cache.clear();
+-        } else if (cache.size() > kMaxCachedBuffers) {
+-            cache.clear();
+         } else if (geom_count % 120 == 0) {
+             ALOGI("geometry changed #%u with same layer set: %s (map=%zu)",
+                   geom_count, names.c_str(), cache.size());
+         }
+     }
+ 
++    /* Bound the cache on every frame, not only on geometry changes: a layer
++     * whose buffers arrive under new handles without an allocator id gets a
++     * new entry, and a GPU copy, each frame while the geometry holds. */
++    trim_buffer_cache(pdev->display->ctl->buffer_map);
++
+     auto& mode = pdev->selected_mode;
+     mode->setup_set(pdev, contents);
+ 
+-- 
+2.55.0
+

@@ -43,6 +43,11 @@ pub(crate) const NAVIGATION: Endpoint<'static> = (
     "/org/marathonos/Shell/Navigation",
     "org.marathonos.Shell.Navigation1",
 );
+const DISPLAY: Endpoint<'static> = (
+    "org.marathonos.Shell",
+    "/org/marathonos/Shell/Display",
+    "org.marathonos.Shell.Display1",
+);
 const KEEL_PATH: &str = "/org/shipwright/Keel/Actions";
 const KEEL: &str = "org.shipwright.Keel.Actions";
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -401,6 +406,23 @@ pub(crate) async fn follow_foreground(
     Ok(())
 }
 
+/// Calls `seen` with the rotation the Shell gives Android's display, now
+/// and at each change. A Shell without it leaves the display unturned.
+async fn follow_rotation(bus: &Connection, seen: impl Fn(u32)) -> zbus::Result<()> {
+    let (service, path, interface) = DISPLAY;
+    let shell = Proxy::new(bus, service, path, interface).await?;
+    let mut changes = shell.receive_signal("AndroidRotationChanged").await?;
+    if let Ok(current) = shell.call::<_, _, u32>("GetAndroidRotation", &()).await {
+        seen(current);
+    }
+    while let Some(signal) = changes.next().await {
+        if let Ok(rotation) = signal.body().deserialize::<u32>() {
+            seen(rotation);
+        }
+    }
+    Ok(())
+}
+
 /// Asks the Shell to show app `id`'s next window, and let it take the front
 /// for a while, as for a launch; whether the Shell will.
 pub(crate) async fn expect_window(bus: &Connection, id: &str, limit: Duration) -> bool {
@@ -633,6 +655,7 @@ type Options = HashMap<&'static str, OwnedValue>;
 struct State {
     generation: Option<u64>,
     focus: String,
+    rotation: u32,
     pending: HashMap<String, Pending>,
     saved: VecDeque<(String, PathBuf)>,
 }
@@ -698,6 +721,15 @@ impl Intents {
                 eprintln!("deckard-bridge: foreground watch failed: {error}");
             }
         });
+        let follower = intents.clone();
+        intents.spawn("deckard-rotation", async move {
+            let follow = follow_rotation(&follower.bus, |rotation| {
+                follower.rotation_changed(rotation)
+            });
+            if let Err(error) = follow.await {
+                eprintln!("deckard-bridge: rotation watch failed: {error}");
+            }
+        });
         intents
     }
 
@@ -713,9 +745,21 @@ impl Intents {
     pub fn connected(&self, generation: u64) {
         let mut state = sync::lock(&self.state);
         state.generation = Some(generation);
-        let focus = state.focus.clone();
+        let (focus, rotation) = (state.focus.clone(), state.rotation);
         drop(state);
         self.send(json!({"t": "focus", "pkg": focus}));
+        self.send(json!({"t": "rotation", "rotation": rotation}));
+    }
+
+    /// The Shell turned Android's display: DeckardSystem hears it.
+    pub fn rotation_changed(&self, rotation: u32) {
+        let rotation = rotation % 4;
+        let mut state = sync::lock(&self.state);
+        if state.rotation != rotation {
+            state.rotation = rotation;
+            drop(state);
+            self.send(json!({"t": "rotation", "rotation": rotation}));
+        }
     }
 
     /// DeckardSystem left: its picks end and their choosers close.
