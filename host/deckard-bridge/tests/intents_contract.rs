@@ -144,6 +144,7 @@ fn start(xfer: &Path, camera: &Path) -> (Connection, Intents, Sent) {
     let intents = Intents::start(bus.clone(), send, xfer.into(), camera.into());
     intents.connected(7);
     assert_eq!(sent.next(), map(json!({"t":"focus","pkg":""})));
+    assert_eq!(sent.next(), map(json!({"t":"rotation","rotation":0})));
     (bus, intents, sent)
 }
 
@@ -214,6 +215,7 @@ fn focus_is_read_when_the_bridge_starts_after_the_app() {
     assert_eq!(sent.next(), expected);
     intents.connected(7);
     assert_eq!(sent.next(), expected);
+    assert_eq!(sent.next(), map(json!({"t":"rotation","rotation":0})));
     zbus::block_on(shell.release_name("org.marathonos.Shell")).unwrap();
 }
 
