@@ -201,7 +201,15 @@ impl BridgeListener {
         let gone = WatchFlags::DELETE_SELF | WatchFlags::MOVE_SELF;
         inotify::add_watch(&removals, parent, gone)?;
         // The bound socket pins its inode, so an unlink shows only as ATTRIB.
-        inotify::add_watch(&removals, &socket_path, gone | WatchFlags::ATTRIB)?;
+        match inotify::add_watch(&removals, &socket_path, gone | WatchFlags::ATTRIB) {
+            Ok(_) => {}
+            // SELinux's container_t may not watch a socket, only directories.
+            Err(rustix::io::Errno::ACCESS) => {
+                let entries = WatchFlags::DELETE | WatchFlags::MOVED_FROM;
+                inotify::add_watch(&removals, parent, gone | entries)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
         let metadata = fs::symlink_metadata(&socket_path)?;
         Ok(Self {
             listener,
@@ -548,6 +556,20 @@ mod tests {
             serde_json::from_slice::<Value>(&body).unwrap()["t"],
             "hello"
         );
+    }
+
+    #[test]
+    fn remakes_a_removed_socket() {
+        let (_dir, socket, packages, package) = setup();
+        let mut listener = BridgeListener::bind(&socket, &packages, package).unwrap();
+        let accepting = std::thread::spawn(move || listener.accept().map(|s| s.generation()));
+        fs::remove_file(&socket).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !socket.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _client = UnixStream::connect(&socket).unwrap();
+        assert_eq!(accepting.join().unwrap().unwrap(), 1);
     }
 
     #[test]
