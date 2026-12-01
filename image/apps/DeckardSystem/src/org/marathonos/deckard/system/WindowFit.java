@@ -103,7 +103,11 @@ final class WindowFit {
 
         TaskStackListener tasks = new TaskStackListener() {
             @Override public void onTaskStackChanged() { schedule(); }
-            @Override public void onTaskCreated(int taskId, ComponentName name) { schedule(); }
+            @Override public void onTaskCreated(int taskId, ComponentName name) {
+                long now = SystemClock.uptimeMillis();
+                if (name != null) handler.post(() -> bornAt.put(name.getPackageName(), now));
+                schedule();
+            }
             @Override public void onTaskDisplayChanged(int taskId, int displayId) { schedule(); }
             @Override public void onTaskFocusChanged(int taskId, boolean focused) {
                 Log.i(TAG, "task " + taskId + (focused ? " focused" : " unfocused"));
@@ -289,6 +293,12 @@ final class WindowFit {
     private static String pendingFocus;
     private static String marathonFront = "";
     private static String lastShown = "";
+    /** When Marathon brought marathonFront to the front. */
+    private static long frontSince;
+    /** When each app last had a task created. */
+    private static final Map<String, Long> bornAt = new HashMap<>();
+    /** The app in front that opened each app Marathon followed. */
+    private static final Map<String, String> openedBy = new HashMap<>();
     private static final Runnable FOCUS = WindowFit::applyFocus;
     private static final Runnable RECLAIM = WindowFit::reclaim;
 
@@ -303,6 +313,7 @@ final class WindowFit {
     static void focus(String pkg) {
         if (handler == null || pkg == null) return;
         if (!marathonFront.isEmpty()) lastShown = marathonFront;
+        if (!pkg.equals(marathonFront)) frontSince = SystemClock.uptimeMillis();
         marathonFront = pkg;
         pendingFocus = pkg;
         handler.removeCallbacks(FOCUS);
@@ -315,6 +326,11 @@ final class WindowFit {
      * target), or one returned. Marathon shows that app too, as Android
      * would. With no Android app in Marathon's front, Android's home goes
      * back on top instead.
+     *
+     * An app in front that finished (back on its first screen) hands
+     * Android's focus to whichever task was below it, often an app the
+     * person left long ago. Marathon goes home then, and so does Android,
+     * unless the app below opened the one that finished or was opened by it.
      */
     private static void reclaim() {
         if (marathonFront.isEmpty()) {
@@ -324,7 +340,36 @@ final class WindowFit {
         }
         String focused = focusedPackage();
         if (focused == null || focused.equals(marathonFront)) return;
-        follow(focused);
+        if (hasTask(marathonFront)) {
+            openedBy.put(focused, marathonFront);
+            follow(focused);
+        } else if (related(marathonFront, focused)) {
+            follow(focused);
+        } else {
+            showHome();
+        }
+    }
+
+    /** Whether focused opened gone, or gone opened it while in front. */
+    private static boolean related(String gone, String focused) {
+        if (focused.equals(openedBy.remove(gone))) return true;
+        Long born = bornAt.get(focused);
+        return born != null && born >= frontSince;
+    }
+
+    /** Whether pkg has an app task on the display. */
+    private static boolean hasTask(String pkg) {
+        try {
+            for (Object root : (List<?>) getAllRootTaskInfos.invoke(atm)) {
+                if (intField(root, "displayId") != DISPLAY) continue;
+                ComponentName base = component(root, "baseActivity");
+                if (base != null && pkg.equals(base.getPackageName())) return true;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "task list unknown", t);
+            return true;
+        }
+        return false;
     }
 
     private static void follow(String pkg) {
@@ -387,7 +432,8 @@ final class WindowFit {
         if (pkg.isEmpty()) {
             // A dialog that closed hands Android's focus back to its caller.
             String focused = focusedPackage();
-            if (focused != null && !lastShown.isEmpty() && !focused.equals(lastShown)) follow(focused);
+            if (focused != null && !lastShown.isEmpty() && !focused.equals(lastShown)
+                    && related(lastShown, focused)) follow(focused);
             else showHome();
             return;
         }
