@@ -17,6 +17,7 @@ tmpfs dev tmpfs nosuid
 @binder
 none dev/pts devpts defaults,mode=644,ptmxmode=666,create=dir
 ?/dev/uhid
+?/dev/hwrng dev/hw_random none bind,create=file,optional
 ?/dev/net/tun dev/tun none bind,create=file,optional
 ?/sys/module/lowmemorykiller sys/module/lowmemorykiller none bind,create=dir,optional
 @WORK@/host-permissions vendor/etc/host-permissions none bind,optional
