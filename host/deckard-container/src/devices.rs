@@ -232,6 +232,7 @@ mod tests {
             "/dev/zero",
             "/dev/fuse",
             "/dev/uhid",
+            "/dev/hwrng",
             "/dev/net/tun",
             "/dev/video0",
             "/dev/dma_heap/system",
