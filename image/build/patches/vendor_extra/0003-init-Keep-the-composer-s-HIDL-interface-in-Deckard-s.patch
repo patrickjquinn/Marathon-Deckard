@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Tue, 1 Dec 2026 23:18:40 +0000
+Subject: [PATCH] init: Keep the composer's HIDL interface in Deckard's
+ override
+
+The override of vendor.hwcomposer-2-1 dropped the vendor rc's interface line, so init knew no service for android.hardware.graphics.composer@2.1::IComposer/default. Each time a client asked hwservicemanager for the composer before it registered, init logged "Could not find ... for ctl.interface_start" (about six times per Android start).
+---
+ rootdir/etc/init.deckard.rc | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/rootdir/etc/init.deckard.rc b/rootdir/etc/init.deckard.rc
+index f76a61f..c6f81a2 100644
+--- a/rootdir/etc/init.deckard.rc
++++ b/rootdir/etc/init.deckard.rc
+@@ -41,6 +41,7 @@ service vendor.audio-hal /vendor/bin/hw/android.hardware.audio.service
+ 
+ service vendor.hwcomposer-2-1 /vendor/bin/hw/android.hardware.graphics.composer@2.1-service --desktop_file_hint=Deckard.desktop
+     override
++    interface android.hardware.graphics.composer@2.1::IComposer default
+     class hal animation
+     user host
+     group system graphics drmrpc
+-- 
+2.55.0
+
