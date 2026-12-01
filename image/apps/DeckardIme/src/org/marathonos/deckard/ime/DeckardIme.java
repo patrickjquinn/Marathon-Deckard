@@ -260,7 +260,8 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
         getWindow().getWindow().getDecorView().requestLayout();
         if (!editing)
             return;
-        shellDeclined = px == 0;
+        // A keyboard put away reports the app's height; a declined one none.
+        shellDeclined = covered <= 0 && height <= 0;
         if (px > 0 && !isInputViewShown())
             requestShowSelf(0);
         else if (px == 0 && isInputViewShown())
