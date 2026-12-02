@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the chrome-and-theme pieces and stages them in image/overlay:
-# the framework, palette and PermissionController overlays,
+# the framework, palette, PermissionController and connectivity overlays,
 # and DeckardHome.
 # FRAMEWORK_RES is the Waydroid image's /system/framework/framework-res.apk
 # (the caption overlay names private framework ids).
@@ -26,7 +26,7 @@ if [ "$palette_theme" = default ]; then
     set -- --mcolors "${DECKARD_MCOLORS:-$HOME/Developer/Marathon-Shell/shell/qml/theme/MColors.qml}" "$@"
 fi
 cargo run --locked --manifest-path "$image/../Cargo.toml" -p deckard-image-tools -- palette "$@"
-for name in DeckardFrameworkRes DeckardPalette DeckardPermissionControllerRes; do
+for name in DeckardFrameworkRes DeckardPalette DeckardPermissionControllerRes DeckardConnectivityRes; do
     "$image/tools/build-apk.sh" "$image/vendor_deckard/overlay/$name" "$build/$name" >/dev/null
     install -Dm644 "$build/$name/$name.apk" "$ov/product/overlay/$name/$name.apk"
 done

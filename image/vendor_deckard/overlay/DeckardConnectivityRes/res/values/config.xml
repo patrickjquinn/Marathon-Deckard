@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- eth0 is the phone's own connection, Wi-Fi as a rule: Android shows
+         it as Wi-Fi, so apps that stream or sync only on Wi-Fi do (Apple
+         Music said it was offline on Ethernet). Capabilities, as Ethernet's
+         defaults: NOT_METERED, INTERNET, NOT_RESTRICTED, TRUSTED, NOT_VPN,
+         NOT_VCN_MANAGED, NOT_BANDWIDTH_CONSTRAINED (without the last two
+         the default request did not match, and Android had no network);
+         transport 1 is Wi-Fi. -->
+    <string-array name="config_ethernet_interfaces" translatable="false">
+        <item>eth0;11,12,13,14,15,28,37;;1</item>
+    </string-array>
+</resources>
