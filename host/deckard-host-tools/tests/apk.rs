@@ -11,8 +11,8 @@ fn constructs_json_arguments_without_shell_interpolation() {
     let source = temporary.path().join("app '\" $().aPk");
     std::fs::write(&source, "fixture").unwrap();
     let arguments = apk::arguments(&source).unwrap();
-    assert_eq!(arguments[2], "org.marathonos.store");
-    assert_eq!(arguments[7], "apps.openFile");
+    assert_eq!(arguments[2], "org.marathonos.reef");
+    assert_eq!(arguments[7], "reef.open_apk");
     let json: serde_json::Value = serde_json::from_str(&arguments[8]).unwrap();
     assert_eq!(
         json["path"].as_str(),
