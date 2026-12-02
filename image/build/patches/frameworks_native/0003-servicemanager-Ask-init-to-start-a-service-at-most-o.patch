@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Wed, 02 Dec 2026 00:26:24 +0000
+Subject: [PATCH] servicemanager: Ask init to start a service at most once every 30 seconds
+
+Clients poll for a missing service, audioserver for activity and system
+services for SurfaceFlingerAIDL every second while Android starts. Each
+poll asked init to start the service as a lazy one, and for a service
+init starts at boot rather than on demand init logged "Could not find
+'aidl/...' for ctl.interface_start": 73 errors in one start of
+Deckard's container. A lazy service needs one request; repeat requests
+for a name now wait 30 seconds.
+---
+diff --git a/cmds/servicemanager/ServiceManager.cpp b/cmds/servicemanager/ServiceManager.cpp
+index 23c58cb..69fc3bb 100644
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -26,6 +26,9 @@
+ #include <binder/Stability.h>
+ #include <cutils/android_filesystem_config.h>
+ #include <cutils/multiuser.h>
++#include <chrono>
++#include <map>
++#include <mutex>
+ #include <thread>
+ 
+ #if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
+@@ -889,6 +892,22 @@ void ServiceManager::binderDied(const wp<IBinder>& who) {
+ }
+ 
+ void ServiceManager::tryStartService(const Access::CallingContext& ctx, const std::string& name) {
++    // Clients poll for a missing service, often every second while Android
++    // starts. Ask init to start each name at most once every 30 seconds:
++    // a lazy service needs one request, and each request for a service init
++    // does not start on demand only logs an error.
++    {
++        static std::mutex lock;
++        static std::map<std::string, std::chrono::steady_clock::time_point> asked;
++        std::lock_guard guard(lock);
++        const auto now = std::chrono::steady_clock::now();
++        auto [it, first] = asked.try_emplace(name, now);
++        if (!first) {
++            if (now - it->second < std::chrono::seconds(30)) return;
++            it->second = now;
++        }
++    }
++
+     ALOGI("%s Since '%s' could not be found trying to start it as a lazy AIDL service. (if it's "
+           "not configured to be a lazy service, it may be stuck starting or still starting).",
+           ctx.toDebugString().c_str(), name.c_str());
+-- 
+2.55.0

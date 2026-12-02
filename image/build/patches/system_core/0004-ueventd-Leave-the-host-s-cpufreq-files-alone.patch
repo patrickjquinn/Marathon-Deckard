@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Tue, 1 Dec 2026 23:19:03 +0000
+Subject: [PATCH] ueventd: Leave the host's cpufreq files alone
+
+Deckard's sysfs is the host's, mounted read-only, and Marathon governs the CPUs. ueventd's chown of each CPU's scaling_min_freq and scaling_max_freq failed with EROFS for every CPU at every boot.
+---
+ rootdir/ueventd.rc | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/rootdir/ueventd.rc b/rootdir/ueventd.rc
+index 2ff86a5..78b0e32 100644
+--- a/rootdir/ueventd.rc
++++ b/rootdir/ueventd.rc
+@@ -91,7 +91,5 @@ subsystem vfio
+ /sys/devices/virtual/input/input*   enable      0660  root   input
+ /sys/devices/virtual/input/input*   poll_delay  0660  root   input
+ /sys/devices/virtual/usb_composite/*   enable      0664  root   system
+-/sys/devices/system/cpu/cpu*   cpufreq/scaling_max_freq   0664  system system
+-/sys/devices/system/cpu/cpu*   cpufreq/scaling_min_freq   0664  system system
+ /sys/devices/virtual/misc/uhid/*/leds/* brightness   0664  system system
+ /sys/devices/virtual/misc/uhid/*/leds/* multi_intensity   0664  system system
+-- 
+2.55.0
+

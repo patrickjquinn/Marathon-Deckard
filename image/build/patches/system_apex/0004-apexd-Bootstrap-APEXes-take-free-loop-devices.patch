@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Wed, 02 Dec 2026 00:26:24 +0000
+Subject: [PATCH] apexd: Bootstrap APEXes take free loop devices
+
+Bootstrap activation picked loop device N for the Nth APEX, assuming
+that indexes [0..) are free. Deckard's container shares the host's loop
+devices, and the host has already attached the low ones, so each such
+APEX waited for a node the container does not have ("Loop device N not
+ready"), failed, and retried. Bootstrap APEXes now take free devices
+from loop-control, as later activations do.
+---
+diff --git a/apexd/apexd.cpp b/apexd/apexd.cpp
+index f4527ba..c030ad2 100644
+--- a/apexd/apexd.cpp
++++ b/apexd/apexd.cpp
+@@ -1455,13 +1455,11 @@ enum ActivationMode { kBootstrapMode = 0, kBootMode, kOtaChrootMode, kVmMode };
+ Result<void> ActivateApex(const ApexFile& apex, ActivationMode mode,
+                           size_t index) {
+   ATRACE_NAME("ActivateApex");
++  // Deckard shares the host's loop devices, and the host has already attached
++  // the low ones, so bootstrap APEXes take free devices like the rest instead
++  // of assuming that indexes [0..) are free.
++  (void)index;
+   int32_t loop_id = loop::kFreeLoopId;
+-  if (mode == ActivationMode::kBootstrapMode) {
+-    // Bootstrap mode needs to be very fast in a normal situation (no errors).
+-    // Creating a loop device can be faster by specifying an ID. Since this is a
+-    // bootstrap mode, we can assume that the range of indexes [0..) are free.
+-    loop_id = static_cast<int32_t>(index);
+-  }
+   std::string device_name;
+   if (mode == ActivationMode::kBootMode) {
+     device_name = apex.GetManifest().name();
+-- 
+2.55.0
