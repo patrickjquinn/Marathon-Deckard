@@ -11,6 +11,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected exactly one APK path".into());
     }
     let arguments = deckard_host_tools::apk::arguments(Path::new(&path))?;
+    // Reef asked while frozen would time out; started or thawed, it answers.
+    Command::new("busctl")
+        .args(deckard_host_tools::apk::wake_arguments())
+        .stdout(std::process::Stdio::null())
+        .status()?;
     Err(Command::new("busctl").args(arguments).exec().into())
 }
 
