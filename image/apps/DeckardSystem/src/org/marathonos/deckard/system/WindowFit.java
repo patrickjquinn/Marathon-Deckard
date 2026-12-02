@@ -293,6 +293,7 @@ final class WindowFit {
     private static String pendingFocus;
     private static String marathonFront = "";
     private static String lastShown = "";
+    private static String switcherApp = "";
     /** When Marathon brought marathonFront to the front. */
     private static long frontSince;
     /** When each app last had a task created. */
@@ -300,6 +301,8 @@ final class WindowFit {
     /** The app in front that opened each app Marathon followed. */
     private static final Map<String, String> openedBy = new HashMap<>();
     private static final Runnable FOCUS = WindowFit::applyFocus;
+    private static final ComponentName SWITCHER = new ComponentName(
+            "org.marathonos.deckard.home", "org.marathonos.deckard.home.SwitcherActivity");
     private static final Runnable RECLAIM = WindowFit::reclaim;
 
     /**
@@ -310,8 +313,9 @@ final class WindowFit {
      * front pauses as on a phone whose user went home. Debounced, and a
      * no-op when Android already agrees.
      */
-    static void focus(String pkg) {
+    static void focus(String pkg, String switcher) {
         if (handler == null || pkg == null) return;
+        switcherApp = switcher == null ? "" : switcher;
         if (!marathonFront.isEmpty()) lastShown = marathonFront;
         if (!pkg.equals(marathonFront)) frontSince = SystemClock.uptimeMillis();
         marathonFront = pkg;
@@ -427,8 +431,31 @@ final class WindowFit {
         }
     }
 
+    /**
+     * Marathon's switcher shows the app last in front: a translucent activity
+     * goes over it, so the app pauses, as on a phone whose user opened
+     * recents, but keeps its window for the card and resumes without a
+     * restart.
+     */
+    private static void showSwitcher() {
+        try {
+            if (SWITCHER.getPackageName().equals(focusedPackage())) return;
+            Context c = (Context) Class.forName("android.app.ActivityThread")
+                    .getMethod("currentApplication").invoke(null);
+            c.startActivity(new Intent().setComponent(SWITCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            Log.i(TAG, "switcher over " + switcherApp + ": it pauses");
+        } catch (Throwable t) {
+            Log.w(TAG, "switcher failed", t);
+            showHome();
+        }
+    }
+
     private static void applyFocus() {
         String pkg = pendingFocus;
+        if (pkg.isEmpty() && !switcherApp.isEmpty()) {
+            showSwitcher();
+            return;
+        }
         if (pkg.isEmpty()) {
             // A dialog that closed hands Android's focus back to its caller.
             String focused = focusedPackage();
