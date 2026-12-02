@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Wed, 02 Dec 2026 00:31:29 +0000
+Subject: [PATCH] ueventd: Chown only the device nodes the container has
+
+ueventd reads the host's coldboot uevents, but the container's device
+cgroup lets it make only Deckard's nodes. For every other host device
+(I2C, ptys, V4L2 subdevices, vcs, attached loops, the modem's) mknod
+failed and the chown after it logged "Cannot chown ... No such file or
+directory": 178 errors per Android start. A node mknod could not make
+is now left alone.
+---
+diff --git a/init/devices.cpp b/init/devices.cpp
+index 76eaf44..e1706d7 100644
+--- a/init/devices.cpp
++++ b/init/devices.cpp
+@@ -417,6 +417,9 @@ void DeviceHandler::MakeDevice(const std::string& path, bool block, int major, i
+ #endif
+ 
+     gid_t new_group = -1;
++    // Deckard: the container may make only the nodes its device cgroup
++    // allows; a host device it may not have has nothing to chown.
++    bool made = true;
+ 
+     dev_t dev = makedev(major, minor);
+     /* Temporarily change egid to avoid race condition setting the gid of the
+@@ -462,11 +465,11 @@ void DeviceHandler::MakeDevice(const std::string& path, bool block, int major, i
+         }
+     }
+ #else
+-    mknod(path.c_str(), mode, dev);
++    made = mknod(path.c_str(), mode, dev) == 0 || errno == EEXIST;
+ #endif
+ 
+ out:
+-    if (chown(path.c_str(), uid, new_group) < 0) {
++    if (made && chown(path.c_str(), uid, new_group) < 0) {
+         PLOG(ERROR) << "Cannot chown " << path << " " << uid << " " << new_group;
+     }
+     if (setegid(AID_ROOT)) {
+-- 
+2.55.0

@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Wed, 02 Dec 2026 00:31:29 +0000
+Subject: [PATCH] init: A lazy start of a service nothing declares is not an error
+
+servicemanager asks init to start every AIDL service a client waits
+for, as a lazy service. A service init starts at boot (activity,
+sensor_privacy, android.security.maintenance) declares no interface, so
+the request found nothing and init logged it as an error on each
+Android start. It is logged as information instead; other unknown
+control messages stay errors.
+---
+diff --git a/init/init.cpp b/init/init.cpp
+index 6d0cf02..a6a5272 100644
+--- a/init/init.cpp
++++ b/init/init.cpp
+@@ -574,8 +574,12 @@ static bool HandleControlMessage(std::string_view message, const std::string& na
+     }
+ 
+     if (service == nullptr) {
+-        LOG(ERROR) << "Control message: Could not find '" << name << "' for ctl." << message
+-                   << " from pid: " << from_pid << " (" << process_cmdline << ")";
++        // servicemanager asks to start every AIDL service a client waits
++        // for; one that no service declares starts at boot, not on demand.
++        auto severity = action == "start" && name.starts_with("aidl/") ? android::base::INFO
++                                                                         : android::base::ERROR;
++        LOG(severity) << "Control message: Could not find '" << name << "' for ctl." << message
++                      << " from pid: " << from_pid << " (" << process_cmdline << ")";
+         return false;
+     }
+ 
+-- 
+2.55.0
