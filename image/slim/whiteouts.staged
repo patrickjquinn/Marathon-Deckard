@@ -122,8 +122,6 @@ S3 system/product/overlay/DeckardSystemUIRes
 # S4: stock handlers DeckardSystem replaces (links, files, camera, gallery,
 # contacts UI). Needs DeckardSystem in the overlay.
 S4 system/product/app/Jelly
-S4 system/priv-app/DocumentsUI
-S4 system/product/overlay/DocumentsUIOverlay.apk
 S4 system/product/app/Aperture
 S4 system/product/app/Gallery2
 S4 system/product/priv-app/Contacts
