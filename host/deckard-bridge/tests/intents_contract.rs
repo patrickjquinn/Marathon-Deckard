@@ -143,7 +143,7 @@ fn start(xfer: &Path, camera: &Path) -> (Connection, Intents, Sent) {
     });
     let intents = Intents::start(bus.clone(), send, xfer.into(), camera.into());
     intents.connected(7);
-    assert_eq!(sent.next(), map(json!({"t":"focus","pkg":""})));
+    assert_eq!(sent.next(), map(json!({"t":"focus","pkg":"","switcher":""})));
     assert_eq!(sent.next(), map(json!({"t":"rotation","rotation":0})));
     (bus, intents, sent)
 }
@@ -183,11 +183,11 @@ fn focus_follows_marathon() {
     emit("deckard.org.example.files");
     assert_eq!(
         sent.next(),
-        map(json!({"t":"focus","pkg":"org.example.files"}))
+        map(json!({"t":"focus","pkg":"org.example.files","switcher":""}))
     );
     emit("browser");
     emit("notes");
-    assert_eq!(sent.next(), map(json!({"t":"focus","pkg":""})));
+    assert_eq!(sent.next(), map(json!({"t":"focus","pkg":"","switcher":""})));
     intents.foreground_changed("deckard.../x");
     assert!(sent.none_after(Duration::from_millis(100)));
     zbus::block_on(shell.release_name("org.marathonos.Shell")).unwrap();
@@ -211,7 +211,7 @@ fn focus_is_read_when_the_bridge_starts_after_the_app() {
     });
     let intents = Intents::start(bus, send, dir.path().join("xfer"), dir.path().into());
     // No ForegroundAppChanged signal is sent: the app predates the watcher.
-    let expected = map(json!({"t":"focus","pkg":"org.example.already"}));
+    let expected = map(json!({"t":"focus","pkg":"org.example.already","switcher":""}));
     assert_eq!(sent.next(), expected);
     intents.connected(7);
     assert_eq!(sent.next(), expected);
