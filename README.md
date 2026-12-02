@@ -50,6 +50,8 @@ Android memory and gives apps Google push without a Google account
 ([docs/microg.md](docs/microg.md)).
 F-Droid, with its Privileged Extension, and Aurora Store come installed
 ([docs/fdroid.md](docs/fdroid.md)).
+Google's Widevine L3 plays protected media for streaming apps; it is Google's
+proprietary software ([docs/widevine.md](docs/widevine.md)).
 
 ## Requirements
 
