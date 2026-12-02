@@ -109,8 +109,6 @@ system/apex/com.android.ondevicepersonalization/app/OnDevicePersonalization
 system/apex/com.android.tethering/app/HalfSheetUX
 system/apex/com.android.wifi/app/OsuLogin
 system/product/app/Jelly
-system/priv-app/DocumentsUI
-system/product/overlay/DocumentsUIOverlay.apk
 system/product/app/Aperture
 system/product/app/Gallery2
 system/product/priv-app/Contacts
