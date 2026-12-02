@@ -22,6 +22,13 @@ fn constructs_json_arguments_without_shell_interpolation() {
 }
 
 #[test]
+fn wakes_reef_before_asking_it() {
+    let arguments = apk::wake_arguments();
+    assert_eq!(arguments[5], "StartAppInBackground");
+    assert_eq!(arguments[7], "shipwright-reef");
+}
+
+#[test]
 fn rejects_non_apks_directories_and_absent_files() {
     let temporary = tempfile::tempdir().unwrap();
     let file = temporary.path().join("note.txt");
