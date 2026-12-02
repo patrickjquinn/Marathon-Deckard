@@ -370,6 +370,12 @@ where
     within(limit, call).await.unwrap_or_else(timed_out)
 }
 
+/// The Android package of Marathon app id `app`, or "" for another app.
+fn android_package(app: &str) -> &str {
+    let pkg = app.strip_prefix(keel::APP_ID_PREFIX).unwrap_or("");
+    if ids::is_package_name(pkg) { pkg } else { "" }
+}
+
 /// Hands `seen` each app the Shell brings to the front, until it breaks.
 ///
 /// # Errors
@@ -377,23 +383,38 @@ where
 /// When the Shell's signal cannot be followed.
 pub(crate) async fn follow_foreground(
     bus: &Connection,
+    seen: impl FnMut(&str) -> ControlFlow<()>,
+) -> zbus::Result<()> {
+    follow_navigation(bus, "ForegroundAppChanged", "GetForegroundApp", seen).await
+}
+
+/// Follows the app the Shell's switcher shows just minimised, "" for none.
+pub(crate) async fn follow_switcher(
+    bus: &Connection,
+    seen: impl FnMut(&str) -> ControlFlow<()>,
+) -> zbus::Result<()> {
+    follow_navigation(bus, "SwitcherAppChanged", "GetSwitcherApp", seen).await
+}
+
+async fn follow_navigation(
+    bus: &Connection,
+    signal: &'static str,
+    getter: &'static str,
     mut seen: impl FnMut(&str) -> ControlFlow<()>,
 ) -> zbus::Result<()> {
     let (service, path, interface) = NAVIGATION;
     let shell = Proxy::new(bus, service, path, interface).await?;
-    let mut changes = shell.receive_signal("ForegroundAppChanged").await?;
+    let mut changes = shell.receive_signal(signal).await?;
     // Subscribe before reading: an app may already be in front when the
     // bridge starts, and a change during this call must stay queued.
-    match shell.call::<_, _, String>("GetForegroundApp", &()).await {
+    match shell.call::<_, _, String>(getter, &()).await {
         Ok(current) => {
             if seen(&current).is_break() {
                 return Ok(());
             }
         }
         Err(error) => {
-            eprintln!(
-                "deckard-bridge: cannot read initial foreground; still following changes: {error}"
-            );
+            eprintln!("deckard-bridge: cannot read {getter}; still following {signal}: {error}");
         }
     }
     while let Some(signal) = changes.next().await {
@@ -655,6 +676,7 @@ type Options = HashMap<&'static str, OwnedValue>;
 struct State {
     generation: Option<u64>,
     focus: String,
+    switcher: String,
     rotation: u32,
     pending: HashMap<String, Pending>,
     saved: VecDeque<(String, PathBuf)>,
@@ -722,6 +744,16 @@ impl Intents {
             }
         });
         let follower = intents.clone();
+        intents.spawn("deckard-switcher", async move {
+            let follow = follow_switcher(&follower.bus, |app| {
+                follower.switcher_changed(app);
+                ControlFlow::Continue(())
+            });
+            if let Err(error) = follow.await {
+                eprintln!("deckard-bridge: switcher watch failed: {error}");
+            }
+        });
+        let follower = intents.clone();
         intents.spawn("deckard-rotation", async move {
             let follow = follow_rotation(&follower.bus, |rotation| {
                 follower.rotation_changed(rotation)
@@ -745,9 +777,10 @@ impl Intents {
     pub fn connected(&self, generation: u64) {
         let mut state = sync::lock(&self.state);
         state.generation = Some(generation);
-        let (focus, rotation) = (state.focus.clone(), state.rotation);
+        let (focus, switcher, rotation) =
+            (state.focus.clone(), state.switcher.clone(), state.rotation);
         drop(state);
-        self.send(json!({"t": "focus", "pkg": focus}));
+        self.send(json!({"t": "focus", "pkg": focus, "switcher": switcher}));
         self.send(json!({"t": "rotation", "rotation": rotation}));
     }
 
@@ -774,13 +807,27 @@ impl Intents {
     /// The Shell's foreground app changed: DeckardSystem hears the Android
     /// package in front, or "" for none.
     pub fn foreground_changed(&self, app: &str) {
-        let pkg = app.strip_prefix(keel::APP_ID_PREFIX).unwrap_or("");
-        let pkg = if ids::is_package_name(pkg) { pkg } else { "" };
+        let pkg = android_package(app);
         let mut state = sync::lock(&self.state);
         if state.focus != pkg {
             state.focus = pkg.into();
+            let switcher = state.switcher.clone();
             drop(state);
-            self.send(json!({"t": "focus", "pkg": pkg}));
+            self.send(json!({"t": "focus", "pkg": pkg, "switcher": switcher}));
+        }
+    }
+
+    /// The Shell's switcher shows Android app `app` just minimised, or ""
+    /// when it doesn't: DeckardSystem pauses that app rather than stopping
+    /// it, so it keeps its window and resumes without a restart.
+    pub fn switcher_changed(&self, app: &str) {
+        let pkg = android_package(app);
+        let mut state = sync::lock(&self.state);
+        if state.switcher != pkg {
+            state.switcher = pkg.into();
+            let focus = state.focus.clone();
+            drop(state);
+            self.send(json!({"t": "focus", "pkg": focus, "switcher": pkg}));
         }
     }
 

@@ -5,4 +5,8 @@
     <style name="Home" parent="@android:style/Theme.Translucent.NoTitleBar">
         <item name="android:windowIsTranslucent">true</item>
     </style>
+    <!-- Over the app Marathon's switcher shows: it pauses, uncovered. -->
+    <style name="Switcher" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+    </style>
 </resources>

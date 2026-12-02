@@ -118,7 +118,7 @@ final class HostLink {
         else if ("keel".equals(m.optString("t")))
             AppActions.handle(m);
         else if ("focus".equals(m.optString("t")))
-            WindowFit.focus(m.optString("pkg"));
+            WindowFit.focus(m.optString("pkg"), m.optString("switcher"));
         else if ("reclaim".equals(m.optString("t")))
             Reclaim.handle(m);
         else if ("uninstall".equals(m.optString("t")))
