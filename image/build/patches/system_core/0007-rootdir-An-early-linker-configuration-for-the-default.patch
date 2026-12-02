@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Wed, 02 Dec 2026 00:56:05 +0000
+Subject: [PATCH] rootdir: An early linker configuration for the default mount namespace
+
+init starts servicemanager, hwservicemanager and ueventd in the default
+mount namespace (Service::SetMountNamespace), which sees
+/linkerconfig's tmpfs root until post-fs-data binds
+/linkerconfig/default over it. That root had no ld.config.txt, so each
+of them logged "Warning: failed to find generated linker configuration
+from /linkerconfig/ld.config.txt" at every start. The root now gets the
+same empty configuration init.rc already writes for the bootstrap and
+default namespaces.
+---
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index 1ee6cdd..1b445b3 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -67,6 +67,12 @@ on early-init
+     chmod 644 /linkerconfig/bootstrap/ld.config.txt
+     chmod 644 /linkerconfig/default/ld.config.txt
+ 
++    # servicemanager, hwservicemanager and ueventd run in the default mount
++    # namespace, which sees this tmpfs's root until post-fs-data: give them
++    # the same empty configuration as the bootstrap processes.
++    write /linkerconfig/ld.config.txt \#
++    chmod 644 /linkerconfig/ld.config.txt
++
+     # Mount bootstrap linker configuration as current
+     mount none /linkerconfig/bootstrap /linkerconfig bind rec
+ 
+-- 
+2.55.0
