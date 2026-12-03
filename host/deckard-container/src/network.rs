@@ -2,6 +2,7 @@
 //! `data/scripts/waydroid-net.sh`).
 
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use deckard_host_tools::files;
@@ -10,6 +11,7 @@ use crate::Result;
 use crate::command::{self, Command};
 
 const SUBNET: &str = "192.168.240.0/24";
+pub const BRIDGE_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 240, 1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {

@@ -10,6 +10,7 @@ pub mod drivers;
 pub mod hardware;
 pub mod initializer;
 pub mod initializer_dbus;
+pub mod lan;
 pub mod lxc;
 pub mod mounts;
 pub mod network;

@@ -14,9 +14,12 @@ deckard-host-tools = { path = "../deckard-host-tools" }
 deckard-launch = { path = "../deckard-launch" }
 futures-lite.workspace = true
 libc.workspace = true
+nix = { workspace = true, features = ["net"] }
 rsbinder.workspace = true
 rustix.workspace = true
 serde.workspace = true
+simple-dns = "=0.13.1"
+socket2 = { version = "=0.6.5", features = ["all"] }
 tempfile.workspace = true
 zbus = { workspace = true, features = ["proxy", "service"] }
 zip = { version = "=9.2.2", default-features = false }

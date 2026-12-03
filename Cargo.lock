@@ -373,9 +373,12 @@ dependencies = [
  "deckard-launch",
  "futures-lite",
  "libc",
+ "nix",
  "rsbinder",
  "rustix",
  "serde",
+ "simple-dns",
+ "socket2",
  "tempfile",
  "zbus",
  "zip",
@@ -1316,6 +1319,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -1820,6 +1824,15 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "simple-dns"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8aea2b78df6bbe38fb98d2c8140ada65fb63a314246a0c38626140dd21c69ff7"
+dependencies = [
+ "bitflags",
+]
 
 [[package]]
 name = "slab"
