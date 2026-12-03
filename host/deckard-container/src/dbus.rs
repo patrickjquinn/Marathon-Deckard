@@ -24,6 +24,7 @@ use zbus::names::BusName;
 use crate::drivers::{self, DriverNodes};
 use crate::hardware::{self, HardwareRequest};
 use crate::initializer_dbus::{self, InitializerService};
+use crate::lan::Relay;
 use crate::lxc::{self, ContainerManager, State};
 use crate::session_config::{self, Stage};
 use crate::{Result, config, properties};
@@ -198,6 +199,7 @@ struct Backend {
     manager: ContainerManager,
     hardware_sender: Sender<HardwareRequest>,
     hardware_stop: Option<Arc<AtomicBool>>,
+    lan: Option<Relay>,
     suspend_stops: bool,
     /// Android is stopped but its mounts and network are still up.
     teardown_pending: bool,
@@ -322,6 +324,10 @@ impl Backend {
             eprintln!("deckard-containerd: host resource profile: {error}");
         }
         self.start_hardware();
+        match self.manager.lxc.pid() {
+            Ok(pid) => self.lan = Some(Relay::start(self.manager.network.bridge.clone(), pid)),
+            Err(error) => eprintln!("deckard-containerd: local network relay: {error}"),
+        }
         Ok(())
     }
 
@@ -334,6 +340,9 @@ impl Backend {
     fn halt(&mut self) -> Result<()> {
         if let Some(stop) = self.hardware_stop.take() {
             stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(lan) = self.lan.take() {
+            lan.stop();
         }
         let lxc = &self.manager.lxc;
         lxc.stop()?;
@@ -452,6 +461,7 @@ impl ContainerService {
             manager,
             hardware_sender,
             hardware_stop: None,
+            lan: None,
             suspend_stops: false,
             teardown_pending: false,
             resource_profile: crate::resources::Profile::Background,

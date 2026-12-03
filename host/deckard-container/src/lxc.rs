@@ -102,6 +102,15 @@ impl Lxc {
         }
     }
 
+    /// Android's init, as the host numbers it.
+    ///
+    /// # Errors
+    /// `lxc-info` fails or names no PID.
+    pub fn pid(&self) -> Result<u32> {
+        let out = command::run(self.command("lxc-info", &["-pH"]))?;
+        Ok(out.trim().parse().map_err(|_| "lxc-info named no PID")?)
+    }
+
     /// # Errors
     /// A status check fails or `target` is not reached in time.
     pub fn wait_for(&self, target: State, timeout: Duration) -> Result<()> {
