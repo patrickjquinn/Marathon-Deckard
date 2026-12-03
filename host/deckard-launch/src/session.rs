@@ -71,6 +71,10 @@ trait Navigation {
     fn show_android_app(&self, app_id: &str) -> zbus::Result<bool>;
 }
 
+fn restarted(before: Option<&str>, now: Option<&str>) -> bool {
+    matches!((before, now), (Some(before), Some(now)) if before != now)
+}
+
 fn user_ready(boot: &str, credential_encrypted: &str) -> bool {
     boot == "1" && matches!(credential_encrypted, "true" | "1")
 }
@@ -101,6 +105,8 @@ pub struct NativeBackend {
     session_unit: String,
     config: BinderConfig,
     platform: Option<Platform>,
+    /// The session's bus owner when this launch found or started it.
+    session_owner: Option<String>,
 }
 
 impl NativeBackend {
@@ -121,7 +127,32 @@ impl NativeBackend {
             session_unit: session_unit.to_owned(),
             config: BinderConfig::from_file(config_path)?,
             platform: None,
+            session_owner: None,
         })
+    }
+
+    fn owner(&self) -> Result<Option<String>> {
+        let name = BusName::try_from(SESSION_NAME)?;
+        let dbus = zbus::block_on(DBusProxy::new(&self.session_bus))?;
+        Ok(zbus::block_on(dbus.get_name_owner(name))
+            .ok()
+            .map(|owner| owner.to_string()))
+    }
+
+    /// Android's session was restarted while this launch waited on it (its
+    /// boot watchdog restarts a boot that hangs): this process's Binder
+    /// connection is to the Android that is gone.
+    /// Waits while the session is between its old and new process.
+    #[must_use]
+    pub fn session_restarted(&self) -> bool {
+        let deadline = Instant::now() + SESSION_WAIT;
+        loop {
+            let now = self.owner().ok().flatten();
+            if now.is_some() || self.session_owner.is_none() || Instant::now() >= deadline {
+                return restarted(self.session_owner.as_deref(), now.as_deref());
+            }
+            thread::sleep(Duration::from_millis(150));
+        }
     }
 
     fn has_session(&self) -> Result<bool> {
@@ -184,6 +215,7 @@ impl NativeBackend {
             }
             self.start_session()?;
         }
+        self.session_owner = self.owner()?;
         if session == Session::Start {
             // The bus name can be owned before Android has booted or unlocked.
             self.wait_for_user_ready()?;
@@ -291,6 +323,14 @@ fn immersive(platform: &Platform) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_session_owner_is_a_restart() {
+        assert!(restarted(Some(":1.91"), Some(":1.120")));
+        assert!(!restarted(Some(":1.91"), Some(":1.91")));
+        assert!(!restarted(None, Some(":1.91")));
+        assert!(!restarted(Some(":1.91"), None));
+    }
 
     #[test]
     fn resolves_wayland_socket_like_python_session() -> Result<()> {
