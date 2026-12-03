@@ -355,11 +355,13 @@ version = "0.4.0"
 dependencies = [
  "deckard-host-tools",
  "dirs",
+ "futures-lite",
  "gstreamer",
  "gstreamer-allocators",
  "gstreamer-app",
  "gstreamer-video",
  "rustix",
+ "zbus",
 ]
 
 [[package]]
