@@ -4,13 +4,14 @@
 # Used while a Soong re-analysis did not fit in the build host's memory.
 # usage: build.sh <lineage tree> <work dir>   (after gen-aidl.sh with the same two)
 #        build.sh <lineage tree> <work dir> <file.cpp>   (one object)
+# CAMERA_SRC: build a copy of hardware/deckard/camera instead (a read-only tree).
 set -eu
 T=$(readlink -f "$1"); W=$(readlink -f "$2"); shift 2
 I=$T/out/soong/.intermediates
 P=$T/out/target/product/deckard_arm64_only
 CLANG=$T/prebuilts/clang/host/linux-arm64/clang-r596125
 CXX=$CLANG/bin/clang++
-SRC=$T/hardware/deckard/camera
+SRC=$(readlink -f "${CAMERA_SRC:-$T/hardware/deckard/camera}")
 OBJ=$W/obj
 mkdir -p "$OBJ"
 CFLAGS="-nostdlibinc -Werror=implicit-function-declaration -D__BIONIC_DEPRECATED_PAGE_SIZE_MACRO -O2 -Wall -Wextra
