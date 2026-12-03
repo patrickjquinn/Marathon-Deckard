@@ -9,11 +9,13 @@ license = "GPL-3.0-or-later"
 [dependencies]
 deckard-host-tools = { path = "../deckard-host-tools" }
 dirs = "=7.0.0"
+futures-lite.workspace = true
 gstreamer = "=0.25.4"
 gstreamer-allocators = "=0.25.4"
 gstreamer-app = { version = "=0.25.2", features = ["v1_24"] }
 gstreamer-video = "=0.25.4"
 rustix = { workspace = true, features = ["event", "fs", "net"] }
+zbus = { workspace = true, features = ["proxy"] }
 
 [lints]
 workspace = true

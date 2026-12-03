@@ -9,6 +9,10 @@ pub const OPEN: u32 = 2;
 pub const START: u32 = 3;
 pub const STOP: u32 = 4;
 pub const RELEASE: u32 = 5;
+/// Lights (1) or darkens (0) the torch; `OK`, or `ERROR` when it did not.
+pub const TORCH: u32 = 6;
+/// `TORCH_STATE` now and on every change, on this connection from then on.
+pub const WATCH_TORCH: u32 = 7;
 
 pub const CAMERA: u32 = 101;
 pub const CAMERAS_END: u32 = 102;
@@ -16,6 +20,8 @@ pub const OK: u32 = 103;
 pub const ERROR: u32 = 104;
 pub const FRAME: u32 = 105;
 pub const FAILED: u32 = 106;
+/// Whether there is a torch (1 or 0), and whether it is on.
+pub const TORCH_STATE: u32 = 107;
 
 /// `ERROR` codes.
 pub const BUSY: u32 = 1;
@@ -33,6 +39,8 @@ pub enum Request {
     Start { width: u32, height: u32 },
     Stop,
     Release { frame: u64 },
+    Torch { on: bool },
+    WatchTorch,
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
@@ -62,6 +70,12 @@ impl Request {
             RELEASE if bytes.len() == 12 => Self::Release {
                 frame: u64_at(bytes, 4)?,
             },
+            TORCH if bytes.len() == 8 => match u32_at(bytes, 4)? {
+                0 => Self::Torch { on: false },
+                1 => Self::Torch { on: true },
+                _ => return None,
+            },
+            WATCH_TORCH if bytes.len() == 4 => Self::WatchTorch,
             _ => return None,
         };
         Some(request)
@@ -118,5 +132,18 @@ mod tests {
         );
         assert_eq!(Request::parse(Message::new(STOP).u32(0).bytes()), None);
         assert_eq!(Request::parse(Message::new(FRAME).bytes()), None);
+    }
+
+    #[test]
+    fn a_torch_is_on_or_off() {
+        let torch = |on| Request::parse(Message::new(TORCH).u32(on).bytes());
+        assert_eq!(torch(1), Some(Request::Torch { on: true }));
+        assert_eq!(torch(0), Some(Request::Torch { on: false }));
+        assert_eq!(torch(2), None);
+        assert_eq!(Request::parse(Message::new(TORCH).bytes()), None);
+        assert_eq!(
+            Request::parse(Message::new(WATCH_TORCH).bytes()),
+            Some(Request::WatchTorch)
+        );
     }
 }

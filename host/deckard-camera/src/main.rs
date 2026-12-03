@@ -4,6 +4,7 @@
 
 mod probe;
 mod session;
+mod torch;
 mod wire;
 
 use std::env;
@@ -65,7 +66,12 @@ fn listen_at(path: &Path) -> Result<OwnedFd, Error> {
 }
 
 /// Serves the socket until its path stops naming it (an Android data reset).
-fn serve(listener: &OwnedFd, path: &Path, found: &mut Found) -> Result<(), Error> {
+fn serve(
+    listener: &OwnedFd,
+    path: &Path,
+    found: &mut Found,
+    torch: &Arc<torch::Torch>,
+) -> Result<(), Error> {
     let ours = identity(path);
     let timeout = Timespec::try_from(CHECK)?;
     loop {
@@ -89,8 +95,9 @@ fn serve(listener: &OwnedFd, path: &Path, found: &mut Found) -> Result<(), Error
             *found = Found::probe();
         }
         let cameras = Arc::clone(&found.cameras);
+        let torch = Arc::clone(torch);
         thread::spawn(move || {
-            if let Err(failure) = session::serve(socket, &cameras)
+            if let Err(failure) = session::serve(socket, &cameras, &torch)
                 && failure.kind() != io::ErrorKind::BrokenPipe
             {
                 eprintln!("deckard-camera: connection: {failure}");
@@ -119,6 +126,7 @@ fn main() -> Result<(), Error> {
     let path = data_dir()?.join("deckard/camera.sock");
     gst::init()?;
     let mut found = Found::probe();
+    let torch = torch::Torch::start();
     loop {
         if path.parent().is_some_and(Path::is_dir) {
             let listener = listen_at(&path)?;
@@ -127,7 +135,7 @@ fn main() -> Result<(), Error> {
                 found.cameras.len(),
                 path.display()
             );
-            serve(&listener, &path, &mut found)?;
+            serve(&listener, &path, &mut found, &torch)?;
         } else {
             thread::sleep(CHECK);
         }

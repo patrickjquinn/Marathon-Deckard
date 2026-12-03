@@ -103,6 +103,28 @@ The provider keeps one more connection open with only `HELLO`; when it
 closes (the daemon stopped) the cameras become `NOT_PRESENT` and the
 provider reconnects.
 
+### Torch
+
+Android's torch is the phone's flashlight: the shell's
+`org.marathonos.Shell.Flashlight1`, which its own flashlight toggle drives
+too. `deckard-camera` asks it as a declared session service
+(`deckard-camera.service.json`, permission `camera`), follows its
+`TorchChanged` signal, and passes each change to the HAL, so Android and
+the shell always show the same state.
+
+| HAL → host | Host → HAL |
+|---|---|
+| `TORCH on` | `OK`, or `ERROR failed` when the shell did not light it |
+| `WATCH_TORCH` | `TORCH_STATE available on` now and on every change |
+
+The provider watches on its presence connection (the one with only
+`HELLO`) and sends `TORCH` there too. The first `TORCH_STATE` decides whether
+the back camera has a flash unit (`android.flash.info.available`); later
+ones become `torchModeStatusChange`. While a session has the back camera
+open the torch reads `NOT_AVAILABLE` and is turned off, as on other phones,
+and `FLASH_MODE_TORCH` in its requests lights it. While the shell is away
+the torch is dark and `TORCH` fails.
+
 ## Android: the Deckard camera provider
 
 `hardware/deckard/camera` in the image tree: a fork of

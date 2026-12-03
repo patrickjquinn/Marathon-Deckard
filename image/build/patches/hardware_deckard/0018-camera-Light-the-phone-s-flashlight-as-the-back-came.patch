@@ -1,0 +1,732 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Thu, 3 Dec 2026 00:27:50 +0000
+Subject: [PATCH] camera: Light the phone's flashlight as the back camera's
+ torch
+
+The back camera gets a flash unit when deckard-camera has a torch: the
+shell's flashlight. setTorchMode lights it through TORCH, the host's
+TORCH_STATE becomes torchModeStatusChange, so Android and the shell's
+toggle agree, and FLASH_MODE_TORCH in a session's requests lights it
+too. While a session has the camera open the torch is NOT_AVAILABLE and
+turned off.
+---
+ camera/Android.bp                      |   1 +
+ camera/ExternalCameraDevice.cpp        |  25 +++--
+ camera/ExternalCameraDevice.h          |   6 +-
+ camera/ExternalCameraDeviceSession.cpp |  22 +++-
+ camera/ExternalCameraDeviceSession.h   |   6 +-
+ camera/ExternalCameraProvider.cpp      |  50 ++++++++-
+ camera/ExternalCameraProvider.h        |   8 +-
+ camera/Flash.cpp                       | 148 +++++++++++++++++++++++++
+ camera/Flash.h                         |  78 +++++++++++++
+ camera/HostCamera.cpp                  |  32 ++++++
+ camera/HostCamera.h                    |  14 +++
+ 11 files changed, 371 insertions(+), 19 deletions(-)
+ create mode 100644 camera/Flash.cpp
+ create mode 100644 camera/Flash.h
+
+diff --git a/camera/Android.bp b/camera/Android.bp
+index c180397..8da5f8b 100644
+--- a/camera/Android.bp
++++ b/camera/Android.bp
+@@ -32,6 +32,7 @@ cc_binary {
+         "ExternalCameraOfflineSession.cpp",
+         "ExternalCameraProvider.cpp",
+         "ExternalCameraUtils.cpp",
++        "Flash.cpp",
+         "HostCamera.cpp",
+         "convert.cpp",
+         "service.cpp",
+diff --git a/camera/ExternalCameraDevice.cpp b/camera/ExternalCameraDevice.cpp
+index 39058b7..f155ba6 100644
+--- a/camera/ExternalCameraDevice.cpp
++++ b/camera/ExternalCameraDevice.cpp
+@@ -36,8 +36,9 @@ std::string ExternalCameraDevice::kDeviceVersion = "1.1";
+ 
+ ExternalCameraDevice::ExternalCameraDevice(const deckard::HostCameraInfo& info,
+                                            const std::string& cameraId,
+-                                           const ExternalCameraConfig& config)
+-    : mCameraId(cameraId), mInfo(info), mCfg(config) {}
++                                           const ExternalCameraConfig& config,
++                                           std::shared_ptr<deckard::Flash> flash)
++    : mCameraId(cameraId), mInfo(info), mFlash(std::move(flash)), mCfg(config) {}
+ 
+ ExternalCameraDevice::~ExternalCameraDevice() {}
+ 
+@@ -125,7 +126,7 @@ ndk::ScopedAStatus ExternalCameraDevice::open(
+     }
+ 
+     session = createSession(in_callback, mCfg, mSupportedFormats, mCroppingType,
+-                            mCameraCharacteristics, mCameraId, std::move(host));
++                            mCameraCharacteristics, mCameraId, std::move(host), mFlash);
+     if (session == nullptr) {
+         ALOGE("%s: camera device session allocation failed", __FUNCTION__);
+         return fromStatus(Status::INTERNAL_ERROR);
+@@ -137,6 +138,9 @@ ndk::ScopedAStatus ExternalCameraDevice::open(
+     }
+ 
+     mSession = session;
++    if (mFlash != nullptr) {
++        mFlash->opened();
++    }
+     *_aidl_return = session;
+     return fromStatus(Status::OK);
+ }
+@@ -146,8 +150,11 @@ ndk::ScopedAStatus ExternalCameraDevice::openInjectionSession(
+     return fromStatus(Status::OPERATION_NOT_SUPPORTED);
+ }
+ 
+-ndk::ScopedAStatus ExternalCameraDevice::setTorchMode(bool) {
+-    return fromStatus(Status::OPERATION_NOT_SUPPORTED);
++ndk::ScopedAStatus ExternalCameraDevice::setTorchMode(bool in_on) {
++    if (mFlash == nullptr) {
++        return fromStatus(Status::OPERATION_NOT_SUPPORTED);
++    }
++    return fromStatus(mFlash->setTorchMode(in_on));
+ }
+ 
+ ndk::ScopedAStatus ExternalCameraDevice::turnOnTorchWithStrengthLevel(int32_t) {
+@@ -162,9 +169,10 @@ std::shared_ptr<ExternalCameraDeviceSession> ExternalCameraDevice::createSession
+         const std::shared_ptr<ICameraDeviceCallback>& cb, const ExternalCameraConfig& cfg,
+         const std::vector<SupportedV4L2Format>& sortedFormats, const CroppingType& croppingType,
+         const common::V1_0::helper::CameraMetadata& chars, const std::string& cameraId,
+-        std::shared_ptr<deckard::HostConnection> host) {
++        std::shared_ptr<deckard::HostConnection> host, std::shared_ptr<deckard::Flash> flash) {
+     return ndk::SharedRefBase::make<ExternalCameraDeviceSession>(
+-            cb, cfg, sortedFormats, croppingType, chars, cameraId, std::move(host));
++            cb, cfg, sortedFormats, croppingType, chars, cameraId, std::move(host),
++            std::move(flash));
+ }
+ 
+ bool ExternalCameraDevice::isInitFailed() {
+@@ -353,7 +361,8 @@ status_t ExternalCameraDevice::initDefaultCharsKeys(
+     UPDATE(ANDROID_EDGE_AVAILABLE_EDGE_MODES, &edgeMode, 1);
+ 
+     // android.flash
+-    const uint8_t flashInfo = ANDROID_FLASH_INFO_AVAILABLE_FALSE;
++    const uint8_t flashInfo =
++            mFlash != nullptr ? ANDROID_FLASH_INFO_AVAILABLE_TRUE : ANDROID_FLASH_INFO_AVAILABLE_FALSE;
+     UPDATE(ANDROID_FLASH_INFO_AVAILABLE, &flashInfo, 1);
+ 
+     // android.hotPixel
+diff --git a/camera/ExternalCameraDevice.h b/camera/ExternalCameraDevice.h
+index a848a06..5955335 100644
+--- a/camera/ExternalCameraDevice.h
++++ b/camera/ExternalCameraDevice.h
+@@ -43,8 +43,9 @@ class ExternalCameraDevice : public BnCameraDevice {
+     // be multiple CameraDevice trying to access the same physical camera.  Also, provider will have
+     // to keep track of all CameraDevice objects in order to notify CameraDevice when the underlying
+     // camera is detached.
++    // `flash` is the flash unit the camera faces with, if any.
+     ExternalCameraDevice(const deckard::HostCameraInfo& info, const std::string& cameraId,
+-                         const ExternalCameraConfig& config);
++                         const ExternalCameraConfig& config, std::shared_ptr<deckard::Flash> flash);
+     ~ExternalCameraDevice() override;
+ 
+     ndk::ScopedAStatus getCameraCharacteristics(CameraMetadata* _aidl_return) override;
+@@ -76,7 +77,7 @@ class ExternalCameraDevice : public BnCameraDevice {
+             const std::shared_ptr<ICameraDeviceCallback>&, const ExternalCameraConfig& cfg,
+             const std::vector<SupportedV4L2Format>& sortedFormats, const CroppingType& croppingType,
+             const common::V1_0::helper::CameraMetadata& chars, const std::string& cameraId,
+-            std::shared_ptr<deckard::HostConnection> host);
++            std::shared_ptr<deckard::HostConnection> host, std::shared_ptr<deckard::Flash> flash);
+ 
+     bool isInitFailedLocked();
+ 
+@@ -119,6 +120,7 @@ class ExternalCameraDevice : public BnCameraDevice {
+     bool mInitFailed = false;
+     std::string mCameraId;
+     const deckard::HostCameraInfo mInfo;
++    const std::shared_ptr<deckard::Flash> mFlash;
+     const ExternalCameraConfig& mCfg;
+     std::vector<SupportedV4L2Format> mSupportedFormats;
+     CroppingType mCroppingType;
+diff --git a/camera/ExternalCameraDeviceSession.cpp b/camera/ExternalCameraDeviceSession.cpp
+index eafe469..ac53e37 100644
+--- a/camera/ExternalCameraDeviceSession.cpp
++++ b/camera/ExternalCameraDeviceSession.cpp
+@@ -119,7 +119,7 @@ ExternalCameraDeviceSession::ExternalCameraDeviceSession(
+         const std::shared_ptr<ICameraDeviceCallback>& callback, const ExternalCameraConfig& cfg,
+         const std::vector<SupportedV4L2Format>& sortedFormats, const CroppingType& croppingType,
+         const common::V1_0::helper::CameraMetadata& chars, const std::string& cameraId,
+-        std::shared_ptr<deckard::HostConnection> host)
++        std::shared_ptr<deckard::HostConnection> host, std::shared_ptr<deckard::Flash> flash)
+     : mCallback(callback),
+       mCfg(cfg),
+       mCameraCharacteristics(chars),
+@@ -127,6 +127,7 @@ ExternalCameraDeviceSession::ExternalCameraDeviceSession(
+       mCroppingType(croppingType),
+       mCameraId(cameraId),
+       mHost(std::move(host)),
++      mFlash(std::move(flash)),
+       mMaxThumbResolution(getMaxThumbResolution()),
+       mMaxJpegResolution(getMaxJpegResolution()) {}
+ 
+@@ -550,6 +551,11 @@ Status ExternalCameraDeviceSession::processOneCaptureRequest(const CaptureReques
+ 
+     if (converted && rawSettings != nullptr) {
+         mLatestReqSetting = rawSettings;
++        if (mFlash != nullptr) {
++            camera_metadata_entry flashMode = mLatestReqSetting.find(ANDROID_FLASH_MODE);
++            mFlash->setForCapture(flashMode.count == 1 &&
++                                  flashMode.data.u8[0] == ANDROID_FLASH_MODE_TORCH);
++        }
+     }
+ 
+     if (!converted) {
+@@ -1042,7 +1048,16 @@ status_t ExternalCameraDeviceSession::fillCaptureResult(common::V1_0::helper::Ca
+     camera_metadata_ro_entry activeArraySize =
+             mCameraCharacteristics.find(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+ 
+-    return fillCaptureResultCommon(md, timestamp, activeArraySize);
++    status_t ret = fillCaptureResultCommon(md, timestamp, activeArraySize);
++    if (ret == OK && mFlash != nullptr) {
++        camera_metadata_entry flashMode = md.find(ANDROID_FLASH_MODE);
++        const uint8_t flashState =
++                flashMode.count == 1 && flashMode.data.u8[0] == ANDROID_FLASH_MODE_TORCH
++                        ? ANDROID_FLASH_STATE_FIRED
++                        : ANDROID_FLASH_STATE_READY;
++        UPDATE(md, ANDROID_FLASH_STATE, &flashState, 1);
++    }
++    return ret;
+ }
+ 
+ int ExternalCameraDeviceSession::configureV4l2StreamLocked(const SupportedV4L2Format& v4l2Fmt,
+@@ -1251,6 +1266,9 @@ void ExternalCameraDeviceSession::closeImpl() {
+         }
+         v4l2StreamOffLocked();
+         mHost.reset();
++        if (mFlash != nullptr) {
++            mFlash->closed();
++        }
+         mClosed = true;
+     }
+ }
+diff --git a/camera/ExternalCameraDeviceSession.h b/camera/ExternalCameraDeviceSession.h
+index 278caff..36e2182 100644
+--- a/camera/ExternalCameraDeviceSession.h
++++ b/camera/ExternalCameraDeviceSession.h
+@@ -18,6 +18,7 @@
+ #define HARDWARE_INTERFACES_CAMERA_DEVICE_DEFAULT_EXTERNALCAMERADEVICESESSION_H_
+ 
+ #include <ExternalCameraUtils.h>
++#include <Flash.h>
+ #include <SimpleThread.h>
+ #include <aidl/android/hardware/camera/common/Status.h>
+ #include <aidl/android/hardware/camera/device/BnCameraDeviceSession.h>
+@@ -69,7 +70,8 @@ class ExternalCameraDeviceSession : public BnCameraDeviceSession, public OutputT
+                                 const CroppingType& croppingType,
+                                 const common::V1_0::helper::CameraMetadata& chars,
+                                 const std::string& cameraId,
+-                                std::shared_ptr<deckard::HostConnection> host);
++                                std::shared_ptr<deckard::HostConnection> host,
++                                std::shared_ptr<deckard::Flash> flash);
+     ~ExternalCameraDeviceSession() override;
+ 
+     // Caller must use this method to check if CameraDeviceSession ctor failed
+@@ -317,6 +319,8 @@ class ExternalCameraDeviceSession : public BnCameraDeviceSession, public OutputT
+     // Not protected by mLock, this is almost a const.
+     // Setup in constructor, reset in close() after OutputThread is joined
+     std::shared_ptr<deckard::HostConnection> mHost;
++    // The back camera's flash; FLASH_MODE_TORCH lights it.
++    const std::shared_ptr<deckard::Flash> mFlash;
+ 
+     // device is closed either
+     //    - closed by user
+diff --git a/camera/ExternalCameraProvider.cpp b/camera/ExternalCameraProvider.cpp
+index f1e1861..c2f59f1 100644
+--- a/camera/ExternalCameraProvider.cpp
++++ b/camera/ExternalCameraProvider.cpp
+@@ -37,6 +37,8 @@ using ::android::hardware::camera::device::implementation::ExternalCameraDevice;
+ using ::android::hardware::camera::device::implementation::fromStatus;
+ using ::android::hardware::camera::external::common::ExternalCameraConfig;
+ 
++using ::aidl::android::hardware::camera::common::TorchModeStatus;
++using ::android::hardware::camera::deckard::Flash;
+ using ::android::hardware::camera::deckard::HostCameraInfo;
+ using ::android::hardware::camera::deckard::HostConnection;
+ 
+@@ -115,8 +117,8 @@ ndk::ScopedAStatus ExternalCameraProvider::getCameraDeviceInterface(
+         return fromStatus(Status::ILLEGAL_ARGUMENT);
+     }
+ 
+-    std::shared_ptr<ExternalCameraDevice> deviceImpl =
+-            ndk::SharedRefBase::make<ExternalCameraDevice>(camera->second, sm[2], mCfg);
++    std::shared_ptr<ExternalCameraDevice> deviceImpl = ndk::SharedRefBase::make<ExternalCameraDevice>(
++            camera->second, sm[2], mCfg, in_cameraDeviceName == mFlashDevice ? mFlash : nullptr);
+     if (deviceImpl == nullptr || deviceImpl->isInitFailed()) {
+         ALOGE("%s: camera device %s init failed!", __FUNCTION__, in_cameraDeviceName.c_str());
+         *_aidl_return = nullptr;
+@@ -156,18 +158,23 @@ ndk::ScopedAStatus ExternalCameraProvider::isConcurrentStreamCombinationSupporte
+     return fromStatus(Status::OK);
+ }
+ 
+-void ExternalCameraProvider::setPresent(std::shared_ptr<HostConnection> host) {
++void ExternalCameraProvider::setPresent(std::shared_ptr<HostConnection> host,
++                                        std::shared_ptr<Flash> flash) {
+     std::vector<std::string> present;
+     std::shared_ptr<ICameraProviderCallback> callback;
+     {
+         Mutex::Autolock _l(mLock);
+         mHost = std::move(host);
++        mFlash.reset();
++        mFlashDevice.clear();
+         for (const HostCameraInfo& info : mHost->cameras()) {
+             std::string deviceName = std::string("device@") +
+                                      ExternalCameraDevice::kDeviceVersion + "/deckard/" +
+                                      std::to_string(info.index);
++            bool hasFlash = flash != nullptr && mFlash == nullptr &&
++                            info.facing == ANDROID_LENS_FACING_BACK;
+             auto device = ndk::SharedRefBase::make<ExternalCameraDevice>(
+-                    info, std::to_string(info.index), mCfg);
++                    info, std::to_string(info.index), mCfg, hasFlash ? flash : nullptr);
+             if (device->isInitFailed()) {
+                 ALOGW("%s: camera %s did not initialise", __FUNCTION__, deviceName.c_str());
+                 continue;
+@@ -177,6 +184,10 @@ void ExternalCameraProvider::setPresent(std::shared_ptr<HostConnection> host) {
+             mCameras[deviceName] = info;
+             mCameraStatusMap[deviceName] = CameraDeviceStatus::PRESENT;
+             present.push_back(deviceName);
++            if (hasFlash) {
++                mFlash = flash;
++                mFlashDevice = deviceName;
++            }
+         }
+         callback = mCallback;
+     }
+@@ -185,6 +196,22 @@ void ExternalCameraProvider::setPresent(std::shared_ptr<HostConnection> host) {
+             callback->cameraDeviceStatusChange(deviceName, CameraDeviceStatus::PRESENT);
+         }
+     }
++    if (flash != nullptr) {
++        flash->announce();
++    }
++}
++
++void ExternalCameraProvider::torchStatusChange(TorchModeStatus status) {
++    std::string deviceName;
++    std::shared_ptr<ICameraProviderCallback> callback;
++    {
++        Mutex::Autolock _l(mLock);
++        deviceName = mFlashDevice;
++        callback = mCallback;
++    }
++    if (!deviceName.empty() && callback != nullptr) {
++        callback->torchModeStatusChange(deviceName, status);
++    }
+ }
+ 
+ void ExternalCameraProvider::setAbsent() {
+@@ -198,6 +225,8 @@ void ExternalCameraProvider::setAbsent() {
+         mCameraStatusMap.clear();
+         mCameras.clear();
+         mHost.reset();
++        mFlash.reset();
++        mFlashDevice.clear();
+         callback = mCallback;
+     }
+     for (const auto& deviceName : absent) {
+@@ -220,7 +249,18 @@ bool ExternalCameraProvider::HostWatchThread::threadLoop() {
+         return true;
+     }
+     ALOGI("%s: the host has %zu camera(s)", __FUNCTION__, host->cameras().size());
+-    mParent->setPresent(host);
++    ExternalCameraProvider* parent = mParent;
++    auto flash = std::make_shared<Flash>(
++            host, [parent](TorchModeStatus status) { parent->torchStatusChange(status); });
++    std::weak_ptr<Flash> watched = flash;
++    std::optional<deckard::TorchState> torch = host->watchTorch([watched](deckard::TorchState state) {
++        if (std::shared_ptr<Flash> unit = watched.lock()) {
++            unit->hostChanged(state);
++        }
++    });
++    ALOGI("%s: torch %s", __FUNCTION__,
++          !torch.has_value() ? "unknown" : torch->available ? "available" : "not available");
++    mParent->setPresent(host, torch.has_value() && torch->available ? flash : nullptr);
+     host->waitClosed();
+     ALOGW("%s: the host closed the camera connection", __FUNCTION__);
+     mParent->setAbsent();
+diff --git a/camera/ExternalCameraProvider.h b/camera/ExternalCameraProvider.h
+index dec7e8c..aef6445 100644
+--- a/camera/ExternalCameraProvider.h
++++ b/camera/ExternalCameraProvider.h
+@@ -18,6 +18,7 @@
+ #define HARDWARE_INTERFACES_CAMERA_PROVIDER_DEFAULT_EXTERNALCAMERAPROVIDER_H_
+ 
+ #include <ExternalCameraUtils.h>
++#include <Flash.h>
+ #include <SimpleThread.h>
+ #include <aidl/android/hardware/camera/common/CameraDeviceStatus.h>
+ #include <aidl/android/hardware/camera/common/VendorTagSection.h>
+@@ -67,7 +68,10 @@ class ExternalCameraProvider : public BnCameraProvider {
+             bool* _aidl_return) override;
+ 
+   private:
+-    void setPresent(std::shared_ptr<::android::hardware::camera::deckard::HostConnection> host);
++    // `flash` is the back camera's, when the host has a torch.
++    void setPresent(std::shared_ptr<::android::hardware::camera::deckard::HostConnection> host,
++                    std::shared_ptr<::android::hardware::camera::deckard::Flash> flash);
++    void torchStatusChange(::aidl::android::hardware::camera::common::TorchModeStatus status);
+     void setAbsent();
+ 
+     // Follows deckard-camera: the cameras are present while a connection to it is open.
+@@ -89,6 +93,8 @@ class ExternalCameraProvider : public BnCameraProvider {
+     // device name -> the host's camera
+     std::unordered_map<std::string, ::android::hardware::camera::deckard::HostCameraInfo> mCameras;
+     std::shared_ptr<::android::hardware::camera::deckard::HostConnection> mHost;
++    std::shared_ptr<::android::hardware::camera::deckard::Flash> mFlash;
++    std::string mFlashDevice;  // the device name it belongs to
+     const ExternalCameraConfig mCfg;
+     std::shared_ptr<HostWatchThread> mHostWatchThread;
+ };
+diff --git a/camera/Flash.cpp b/camera/Flash.cpp
+new file mode 100644
+index 0000000..022b04d
+--- /dev/null
++++ b/camera/Flash.cpp
+@@ -0,0 +1,148 @@
++/*
++ * Copyright (C) 2026 Marathon OS
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#define LOG_TAG "DeckardFlash"
++
++#include "Flash.h"
++
++#include <log/log.h>
++
++namespace android {
++namespace hardware {
++namespace camera {
++namespace deckard {
++
++Flash::Flash(std::shared_ptr<HostConnection> host, std::function<void(TorchModeStatus)> notify)
++    : mHost(std::move(host)), mNotify(std::move(notify)) {}
++
++TorchModeStatus Flash::statusLocked() const {
++    if (!mState.available || mOpen) {
++        return TorchModeStatus::NOT_AVAILABLE;
++    }
++    return mState.on ? TorchModeStatus::AVAILABLE_ON : TorchModeStatus::AVAILABLE_OFF;
++}
++
++void Flash::update() {
++    TorchModeStatus status;
++    {
++        std::lock_guard<std::mutex> lk(mLock);
++        status = statusLocked();
++        if (mAnnounced == status) {
++            return;
++        }
++        mAnnounced = status;
++    }
++    mNotify(status);
++}
++
++void Flash::announce() {
++    {
++        std::lock_guard<std::mutex> lk(mLock);
++        mAnnounced.reset();
++    }
++    update();
++}
++
++HostError Flash::light(bool on) {
++    std::lock_guard<std::mutex> lk(mLightLock);
++    std::shared_ptr<HostConnection> host = mHost.lock();
++    HostError err = host ? host->setTorch(on) : HostError::DISCONNECTED;
++    if (err != HostError::NONE) {
++        ALOGE("%s: the host did not turn the torch %s", __FUNCTION__, on ? "on" : "off");
++    }
++    return err;
++}
++
++Status Flash::setTorchMode(bool on) {
++    {
++        std::lock_guard<std::mutex> lk(mLock);
++        if (mOpen) {
++            return Status::CAMERA_IN_USE;
++        }
++        if (!mState.available) {
++            return Status::OPERATION_NOT_SUPPORTED;
++        }
++    }
++    switch (light(on)) {
++        case HostError::NONE:
++            break;
++        case HostError::DISCONNECTED:
++            return Status::CAMERA_DISCONNECTED;
++        default:
++            return Status::INTERNAL_ERROR;
++    }
++    {
++        std::lock_guard<std::mutex> lk(mLock);
++        mState.on = on;
++    }
++    update();
++    return Status::OK;
++}
++
++void Flash::setForCapture(bool on) {
++    {
++        std::lock_guard<std::mutex> lk(mLock);
++        if (on == mForCapture || !mState.available) {
++            return;
++        }
++        mForCapture = on;
++    }
++    light(on);
++}
++
++void Flash::opened() {
++    bool lit;
++    {
++        std::lock_guard<std::mutex> lk(mLock);
++        mOpen = true;
++        lit = mState.on;
++    }
++    update();
++    // The session has the flash to itself.
++    if (lit) {
++        light(false);
++    }
++}
++
++void Flash::closed() {
++    bool forCapture;
++    {
++        std::lock_guard<std::mutex> lk(mLock);
++        forCapture = mForCapture;
++        mForCapture = false;
++    }
++    if (forCapture) {
++        light(false);
++    }
++    {
++        std::lock_guard<std::mutex> lk(mLock);
++        mOpen = false;
++    }
++    update();
++}
++
++void Flash::hostChanged(TorchState state) {
++    {
++        std::lock_guard<std::mutex> lk(mLock);
++        mState = state;
++    }
++    update();
++}
++
++}  // namespace deckard
++}  // namespace camera
++}  // namespace hardware
++}  // namespace android
+diff --git a/camera/Flash.h b/camera/Flash.h
+new file mode 100644
+index 0000000..c7933b4
+--- /dev/null
++++ b/camera/Flash.h
+@@ -0,0 +1,78 @@
++/*
++ * Copyright (C) 2026 Marathon OS
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#ifndef HARDWARE_DECKARD_CAMERA_FLASH_H_
++#define HARDWARE_DECKARD_CAMERA_FLASH_H_
++
++#include <HostCamera.h>
++#include <aidl/android/hardware/camera/common/Status.h>
++#include <aidl/android/hardware/camera/common/TorchModeStatus.h>
++
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <optional>
++
++namespace android {
++namespace hardware {
++namespace camera {
++namespace deckard {
++
++using ::aidl::android::hardware::camera::common::Status;
++using ::aidl::android::hardware::camera::common::TorchModeStatus;
++
++// The back camera's flash unit: the phone's flashlight, lit through
++// deckard-camera's TORCH. An open session has it to itself, so its torch
++// reads NOT_AVAILABLE while one is open.
++class Flash {
++  public:
++    Flash(std::shared_ptr<HostConnection> host, std::function<void(TorchModeStatus)> notify);
++
++    // ICameraDevice::setTorchMode.
++    Status setTorchMode(bool on);
++    // A session's FLASH_MODE_TORCH.
++    void setForCapture(bool on);
++    void opened();
++    void closed();
++
++    // From the host: the flashlight changed here or in the shell.
++    void hostChanged(TorchState state);
++    // Tells the framework the torch's status now.
++    void announce();
++
++  private:
++    TorchModeStatus statusLocked() const;
++    // Notifies when the status changed; call without mLock.
++    void update();
++    HostError light(bool on);
++
++    // The provider owns it; its reader thread must never drop the last reference.
++    const std::weak_ptr<HostConnection> mHost;
++    const std::function<void(TorchModeStatus)> mNotify;
++    std::mutex mLightLock;  // one TORCH at a time
++    std::mutex mLock;
++    TorchState mState;
++    bool mOpen = false;
++    bool mForCapture = false;
++    std::optional<TorchModeStatus> mAnnounced;
++};
++
++}  // namespace deckard
++}  // namespace camera
++}  // namespace hardware
++}  // namespace android
++
++#endif  // HARDWARE_DECKARD_CAMERA_FLASH_H_
+diff --git a/camera/HostCamera.cpp b/camera/HostCamera.cpp
+index 6800ad9..505cc8a 100644
+--- a/camera/HostCamera.cpp
++++ b/camera/HostCamera.cpp
+@@ -42,12 +42,15 @@ constexpr uint32_t kOpen = 2;
+ constexpr uint32_t kStart = 3;
+ constexpr uint32_t kStop = 4;
+ constexpr uint32_t kRelease = 5;
++constexpr uint32_t kTorch = 6;
++constexpr uint32_t kWatchTorch = 7;
+ constexpr uint32_t kCamera = 101;
+ constexpr uint32_t kCamerasEnd = 102;
+ constexpr uint32_t kOk = 103;
+ constexpr uint32_t kError = 104;
+ constexpr uint32_t kFrame = 105;
+ constexpr uint32_t kFailed = 106;
++constexpr uint32_t kTorchState = 107;
+ 
+ constexpr size_t kMaxSizes = 32;
+ constexpr size_t kMaxMessage = 16 + kMaxSizes * 12;
+@@ -218,6 +221,20 @@ void HostConnection::readLoop() {
+             break;
+         }
+         uint32_t kind = u32At(bytes, 0);
++        if (kind == kTorchState && len == 12) {
++            TorchState state{.available = u32At(bytes, 4) != 0, .on = u32At(bytes, 8) != 0};
++            std::function<void(TorchState)> watcher;
++            {
++                std::lock_guard<std::mutex> lk(mLock);
++                mTorch = state;
++                watcher = mTorchWatcher;
++            }
++            mCond.notify_all();
++            if (watcher) {
++                watcher(state);
++            }
++            continue;
++        }
+         std::lock_guard<std::mutex> lk(mLock);
+         if (kind == kOk && len == 4) {
+             mReplies.push_back(HostError::NONE);
+@@ -308,6 +325,21 @@ void HostConnection::waitClosed() {
+     mCond.wait(lk, [this] { return mClosed; });
+ }
+ 
++std::optional<TorchState> HostConnection::watchTorch(std::function<void(TorchState)> onChange) {
++    std::unique_lock<std::mutex> lk(mLock);
++    mTorchWatcher = std::move(onChange);
++    mTorch.reset();
++    if (mClosed || !send(Message(kWatchTorch).bytes())) {
++        return std::nullopt;
++    }
++    mCond.wait_for(lk, kReplyTimeout, [this] { return mClosed || mTorch.has_value(); });
++    return mTorch;
++}
++
++HostError HostConnection::setTorch(bool on) {
++    return request(Message(kTorch).u32(on ? 1 : 0).bytes());
++}
++
+ }  // namespace deckard
+ }  // namespace camera
+ }  // namespace hardware
+diff --git a/camera/HostCamera.h b/camera/HostCamera.h
+index 016030b..aa08e49 100644
+--- a/camera/HostCamera.h
++++ b/camera/HostCamera.h
+@@ -23,6 +23,7 @@
+ #include <chrono>
+ #include <condition_variable>
+ #include <deque>
++#include <functional>
+ #include <memory>
+ #include <mutex>
+ #include <optional>
+@@ -55,6 +56,12 @@ struct HostCameraInfo {
+ 
+ enum class HostError { NONE, BUSY, GONE, BROKEN, INVALID, DISCONNECTED };
+ 
++// The phone's flashlight, which the shell's own toggle drives too.
++struct TorchState {
++    bool available = false;
++    bool on = false;
++};
++
+ struct HostFrameData {
+     uint64_t id;
+     nsecs_t timestamp;
+@@ -88,6 +95,11 @@ class HostConnection {
+     // Returns once the host has closed the connection.
+     void waitClosed();
+ 
++    // Sends the torch's state to `onChange` from now on, from the reader
++    // thread; the first state, or none when the host sent none.
++    std::optional<TorchState> watchTorch(std::function<void(TorchState)> onChange);
++    HostError setTorch(bool on);
++
+   private:
+     explicit HostConnection(base::unique_fd socket);
+     bool readCameras();
+@@ -102,6 +114,8 @@ class HostConnection {
+     std::condition_variable mCond;
+     std::deque<HostError> mReplies;
+     std::optional<HostFrameData> mPending;
++    std::function<void(TorchState)> mTorchWatcher;
++    std::optional<TorchState> mTorch;
+     bool mClosed = false;
+     bool mFailed = false;
+ };
+-- 
+2.55.0
+

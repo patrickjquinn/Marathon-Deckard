@@ -19,6 +19,7 @@ use rustix::net::{
 };
 
 use crate::probe::{Camera, FORMAT};
+use crate::torch::Torch;
 use crate::wire::{self, Message, Request};
 
 /// Frames the HAL may hold at once; libcamera keeps the rest.
@@ -55,7 +56,7 @@ fn error(socket: &OwnedFd, code: u32) -> io::Result<()> {
 ///
 /// # Errors
 /// The socket failed or the HAL sent something that is not a request.
-pub fn serve(socket: OwnedFd, cameras: &[Camera]) -> io::Result<()> {
+pub fn serve(socket: OwnedFd, cameras: &[Camera], torch: &Torch) -> io::Result<()> {
     let socket = Arc::new(socket);
     let mut stream: Option<(usize, Stream)> = None;
     let result = (|| loop {
@@ -110,6 +111,14 @@ pub fn serve(socket: OwnedFd, cameras: &[Camera]) -> io::Result<()> {
                     lock(&opened.frames).out.remove(&frame);
                 }
             }
+            Request::Torch { on } => {
+                if torch.set(on) {
+                    reply(&socket, &Message::new(wire::OK))?;
+                } else {
+                    error(&socket, wire::BROKEN)?;
+                }
+            }
+            Request::WatchTorch => torch.watch(&socket)?,
         }
     })();
     if let Some((_, opened)) = stream {
