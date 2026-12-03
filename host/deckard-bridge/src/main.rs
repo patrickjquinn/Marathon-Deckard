@@ -264,6 +264,7 @@ fn main() -> Result<(), Error> {
         .join("deckard/icons");
     let cgroup =
         env::var_os("DECKARD_CGROUP").map_or_else(|| PathBuf::from(names::CGROUP), PathBuf::from);
+    let android = cgroup.clone();
     let applications = data_home.join("applications");
     let runtime = Runtime::new(
         state.join("settings.json"),
@@ -397,7 +398,7 @@ fn main() -> Result<(), Error> {
     let ime_bus = bus.clone();
     thread::spawn(move || ime::serve(&ime_events, &ime_handle, &ime_bus));
     deckard_bridge::spawn("IME socket failed", move || ime_channel.run());
-    deckard_bridge::tripwire::spawn();
+    deckard_bridge::tripwire::spawn(android);
     let evidence = Path::new("/usr/libexec/deckard-boot-evidence");
     let evidence = evidence
         .exists()
