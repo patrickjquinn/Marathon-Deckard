@@ -323,6 +323,7 @@ impl Backend {
         if let Err(error) = self.apply_resource_profile() {
             eprintln!("deckard-containerd: host resource profile: {error}");
         }
+        crate::pressure::quiet(self.payload_group());
         self.start_hardware();
         match self.manager.lxc.pid() {
             Ok(pid) => self.lan = Some(Relay::start(self.manager.network.bridge.clone(), pid)),
