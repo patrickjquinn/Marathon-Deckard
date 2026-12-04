@@ -15,6 +15,7 @@ pub mod lxc;
 pub mod mounts;
 pub mod network;
 mod pageout;
+mod pressure;
 pub mod properties;
 mod resources;
 pub mod session_config;
