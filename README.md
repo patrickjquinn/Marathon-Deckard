@@ -20,7 +20,7 @@ built by Deckard is in progress.
 
 | Component | Runs as | Does |
 |---|---|---|
-| `deckard-containerd` | `deckard-container.service` (root) | Creates and runs the LXC container `deckard`, its network (`deckard0`, with Android's mDNS relayed to local networks) and binder devices, and serves `id.waydro.Container` |
+| `deckard-containerd` | `deckard-container.service` (root) | Creates and runs the LXC container `deckard`, its network (`deckard0`; on Wi-Fi or Ethernet Android holds the phone's own address, and its mDNS is relayed to local networks) and binder devices, and serves `id.waydro.Container` |
 | `deckard-runtime` | `deckard-session.service` (user) | Starts Android for the session, sets display and locale properties, and launches apps |
 | `deckard-bridge` | `deckard-bridge.service` (user) | Joins Android to the shell over three sockets: windows, notifications, media, permissions, packages, sharing, location, toasts and the keyboard. Serves `org.marathonos.Deckard` |
 | `deckard-launch` | `/usr/libexec/deckard-launch` | What an Android app's desktop entry runs: starts Android if needed, then opens the app |
