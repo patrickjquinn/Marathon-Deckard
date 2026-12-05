@@ -1,8 +1,9 @@
-//! Android's services on the phone's local networks. Android sits behind
-//! NAT on the bridge, so nothing on Wi-Fi hears its mDNS or can reach it.
-//! While Android runs this relays mDNS between the bridge and each local
-//! network, with the phone's address there in Android's records, and
-//! forwards only the ports of the apps that advertise a service.
+//! Android's services on the phone's local networks. Android sits on the
+//! bridge, so nothing on Wi-Fi hears its mDNS or can reach it. While Android
+//! runs this relays mDNS between the bridge and each local network, with the
+//! phone's address there in Android's records, and forwards only the ports
+//! of the apps that advertise a service. It also moves Android onto the
+//! phone's Wi-Fi or Ethernet, at the phone's address, as the phone moves.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -22,7 +23,7 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 use crate::Result;
 use crate::command::{self, Command};
-use crate::network::BRIDGE_ADDRESS;
+use crate::network::{BRIDGE_ADDRESS, Network, Uplink};
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MDNS: u16 = 5353;
@@ -41,11 +42,11 @@ pub struct Relay {
 impl Relay {
     /// `pid` is Android's init, whose network namespace names the listeners.
     #[must_use]
-    pub fn start(bridge: String, pid: u32) -> Self {
+    pub fn start(network: Network, pid: u32) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let thread = thread::spawn(move || {
-            if let Err(error) = run(&bridge, pid, &flag) {
+            if let Err(error) = run(&network, pid, &flag) {
                 eprintln!("deckard-containerd: local network relay: {error}");
             }
         });
@@ -119,9 +120,9 @@ fn on_bridge(address: Ipv4Addr) -> bool {
 
 /// `packet` as it goes to the other side: questions asked for multicast
 /// answers, so they come back through here, and for a local network at
-/// `address`, Android's address there in place of the bridge's and none of
-/// the records only the bridge can use.
-fn relayed(packet: &[u8], address: Option<Ipv4Addr>) -> Option<Vec<u8>> {
+/// `address`, Android's address there in place of the bridge's or the
+/// `uplink` one, and none of the records only the bridge can use.
+fn relayed(packet: &[u8], address: Option<Ipv4Addr>, uplink: Option<Ipv4Addr>) -> Option<Vec<u8>> {
     let mut packet = Packet::parse(packet).ok()?;
     for question in &mut packet.questions {
         question.unicast_response = false;
@@ -135,7 +136,8 @@ fn relayed(packet: &[u8], address: Option<Ipv4Addr>) -> Option<Vec<u8>> {
             records.retain(|record| !bridge_only(record));
             for record in records.iter_mut() {
                 if let RData::A(a) = &mut record.rdata
-                    && on_bridge(Ipv4Addr::from(a.address))
+                    && (on_bridge(Ipv4Addr::from(a.address))
+                        || uplink == Some(Ipv4Addr::from(a.address)))
                 {
                     a.address = address.into();
                 }
@@ -298,9 +300,22 @@ struct State {
     services: HashMap<String, (Ipv4Addr, u16)>,
     pointers: HashSet<ResourceRecord<'static>>,
     forwarded: BTreeSet<Forward>,
+    uplink: Option<Uplink>,
 }
 
 impl State {
+    /// Android follows the phone onto its Wi-Fi or Ethernet and off it.
+    fn follow(&mut self, network: &Network, pid: u32) {
+        let uplink = Uplink::current();
+        if uplink == self.uplink {
+            return;
+        }
+        match network.follow(pid, self.uplink, uplink) {
+            Ok(()) => self.uplink = uplink,
+            Err(error) => eprintln!("deckard-containerd: Android on the phone's network: {error}"),
+        }
+    }
+
     fn rescan(&mut self, bridge: &str) {
         let current = local_networks(bridge);
         self.networks
@@ -366,7 +381,8 @@ impl State {
             }
         }
         for link in self.networks.values() {
-            if let Some(out) = relayed(packet, Some(link.address)) {
+            let uplink = self.uplink.map(|uplink| uplink.address);
+            if let Some(out) = relayed(packet, Some(link.address), uplink) {
                 link.send(&out);
             }
         }
@@ -405,7 +421,8 @@ fn mdns_source(from: SocketAddr) -> Option<Ipv4Addr> {
     }
 }
 
-fn run(bridge: &str, pid: u32, stop: &AtomicBool) -> Result<()> {
+fn run(network: &Network, pid: u32, stop: &AtomicBool) -> Result<()> {
+    let bridge = network.bridge.as_str();
     let android = Link::open(bridge, BRIDGE_ADDRESS)?;
     chain(true)?;
     let mut state = State {
@@ -413,6 +430,7 @@ fn run(bridge: &str, pid: u32, stop: &AtomicBool) -> Result<()> {
         services: HashMap::new(),
         pointers: HashSet::new(),
         forwarded: BTreeSet::new(),
+        uplink: None,
     };
     let mut scanned: Option<Instant> = None;
     let mut buffer = vec![0_u8; 9000];
@@ -423,6 +441,7 @@ fn run(bridge: &str, pid: u32, stop: &AtomicBool) -> Result<()> {
     while !stop.load(Ordering::Relaxed) {
         if scanned.is_none_or(|at| at.elapsed() >= RESCAN) {
             state.rescan(bridge);
+            state.follow(network, pid);
             state.forward(pid);
             scanned = Some(Instant::now());
         }
@@ -450,7 +469,7 @@ fn run(bridge: &str, pid: u32, stop: &AtomicBool) -> Result<()> {
                 let local = matches!(from.ip(), IpAddr::V4(ip) if ip == link.address);
                 if mdns_source(from).is_some()
                     && !local
-                    && let Some(out) = relayed(&buffer[..length], None)
+                    && let Some(out) = relayed(&buffer[..length], None, None)
                 {
                     android.send(&out);
                 }
@@ -525,7 +544,7 @@ mod tests {
 
     #[test]
     fn a_network_sees_android_at_the_phones_address_there() -> Result<()> {
-        let out = relayed(&announcement(120), Some(PHONE)).ok_or("not relayed")?;
+        let out = relayed(&announcement(120), Some(PHONE), None).ok_or("not relayed")?;
         let packet = Packet::parse(&out)?;
         let types: Vec<TYPE> = packet.answers.iter().map(|r| r.rdata.type_code()).collect();
         assert_eq!(types, [TYPE::PTR, TYPE::SRV, TYPE::A]);
@@ -539,6 +558,34 @@ mod tests {
     }
 
     #[test]
+    fn another_network_sees_android_at_the_phones_address_there() -> Result<()> {
+        let usb = Ipv4Addr::new(172, 16, 42, 1);
+        let announced = announcement(120);
+        let mut packet = Packet::parse(&announced)?;
+        for record in &mut packet.answers {
+            if let RData::A(a) = &mut record.rdata {
+                a.address = PHONE.into();
+            }
+        }
+        let out = relayed(
+            &packet.build_bytes_vec_compressed()?,
+            Some(usb),
+            Some(PHONE),
+        )
+        .ok_or("not relayed")?;
+        let addresses: Vec<Ipv4Addr> = Packet::parse(&out)?
+            .answers
+            .iter()
+            .filter_map(|r| match &r.rdata {
+                RData::A(a) => Some(Ipv4Addr::from(a.address)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(addresses, [usb]);
+        Ok(())
+    }
+
+    #[test]
     fn a_relayed_question_asks_for_a_multicast_answer() -> Result<()> {
         let mut query = Packet::new_query(0);
         query.questions.push(Question::new(
@@ -547,7 +594,7 @@ mod tests {
             QCLASS::CLASS(CLASS::IN),
             true,
         ));
-        let out = relayed(&query.build_bytes_vec()?, None).ok_or("not relayed")?;
+        let out = relayed(&query.build_bytes_vec()?, None, None).ok_or("not relayed")?;
         assert!(!Packet::parse(&out)?.questions[0].unicast_response);
         Ok(())
     }

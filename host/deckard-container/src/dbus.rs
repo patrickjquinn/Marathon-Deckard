@@ -325,7 +325,7 @@ impl Backend {
         }
         self.start_hardware();
         match self.manager.lxc.pid() {
-            Ok(pid) => self.lan = Some(Relay::start(self.manager.network.bridge.clone(), pid)),
+            Ok(pid) => self.lan = Some(Relay::start(self.manager.network.clone(), pid)),
             Err(error) => eprintln!("deckard-containerd: local network relay: {error}"),
         }
         Ok(())
