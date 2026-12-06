@@ -25,8 +25,11 @@ The first three are Keel pages of `app.show`.
 - deckard-bridge now runs for the whole login (`graphical-session.target`),
   not `PartOf=marathon-waydroid.service`: Settings shows Android stopped
   and starts it. Start at login defaults to on once Waydroid has a desktop
-  entry without `NoDisplay=true`, and runs once per login
-  (`$XDG_RUNTIME_DIR/deckard-login`), not on every deckard-bridge restart.
+  entry without `NoDisplay=true`, and runs once per graphical session
+  (`$XDG_RUNTIME_DIR/deckard-login` holds `graphical-session.target`'s
+  invocation id), not on every deckard-bridge restart. A shell restart stops
+  Android with the graphical session while the runtime directory lives on
+  under linger, so it starts Android again.
 - Reset Android is a real wipe: deckard-bridge stops the session and runs
   `pkexec /usr/libexec/deckard-reset`, which removes Android's `/data`
   (`~/.local/share/waydroid/data`, root-owned files included) but keeps

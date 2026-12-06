@@ -419,7 +419,11 @@ fn main() -> Result<(), Error> {
     let marker = dirs::runtime_dir()
         .unwrap_or_else(env::temp_dir)
         .join("deckard-login");
-    if !marker.exists() && fs::write(marker, []).is_ok() {
+    let session = future::block_on(runtime::graphical_session(&bus)).unwrap_or_else(|error| {
+        eprintln!("deckard-bridge: reading the graphical session failed: {error}");
+        String::new()
+    });
+    if runtime::first_in_session(&marker, &session) {
         wait_until_calm();
         if runtime.at_login() {
             let _ = future::block_on(runtime::call_unit(&bus, UnitCall::Start));
