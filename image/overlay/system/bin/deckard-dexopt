@@ -1,0 +1,14 @@
+#!/system/bin/sh
+# Compiles the profile an app's first sessions recorded. Apps installed
+# without a cloud profile (from Aurora or F-Droid) run interpreted until
+# Android's background dexopt, which waits for half an hour asleep on a
+# charger. deckard-watch starts this when the screen goes off.
+apps=$(/system/bin/pm list packages -3 | /system/bin/awk -F: '{ print $2 }')
+/system/bin/dumpsys package dexopt | /system/bin/awk '
+	/^  \[/ { package = substr($1, 2, length($1) - 2) }
+	/status=verify/ { print package }' | /system/bin/sort -u |
+while read -r package; do
+	case " $(echo $apps) " in
+	*" $package "*) /system/bin/cmd package compile -r bg-dexopt "$package" ;;
+	esac
+done
