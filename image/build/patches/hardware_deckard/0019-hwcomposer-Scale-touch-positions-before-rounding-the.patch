@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Sun, 6 Dec 2026 21:31:42 +0000
+Subject: [PATCH] hwcomposer: Scale touch positions before rounding them
+
+Touch, pointer and tablet positions were rounded to whole surface
+coordinates before the display scale was applied. At the Jolla's 2.75
+Android pixels to a surface unit, a finger's path reached Android in
+2.75-pixel steps, and scroll velocity was estimated from the steps. The
+fractional position is now scaled first, then rounded to a whole pixel.
+---
+ hwcomposer/wayland-hwc.cpp | 32 ++++++++------------------------
+ 1 file changed, 8 insertions(+), 24 deletions(-)
+
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 1357b66..a9a0c92 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -2135,12 +2135,8 @@ pointer_handle_motion(void *data, struct wl_pointer *,
+         ALOGE("%s:%d error in touch clock_gettime: %s",
+               __FILE__, __LINE__, strerror(errno));
+     }
+-    x = wl_fixed_to_int(sx);
+-    y = wl_fixed_to_int(sy);
+-    if (display->scale != 1) {
+-        x = int(x * display->scale);
+-        y = int(y * display->scale);
+-    }
++    x = int(wl_fixed_to_double(sx) * display->scale);
++    y = int(wl_fixed_to_double(sy) * display->scale);
+     const struct layerFrame off = layer_offset(conn, conn->pointer_surface);
+     x += off.x;
+     y += off.y;
+@@ -2430,12 +2426,8 @@ touch_handle_down(void *data, struct wl_touch *,
+        ALOGE("%s:%d error in touch clock_gettime: %s",
+             __FILE__, __LINE__, strerror(errno));
+     }
+-    x = wl_fixed_to_int(x_w);
+-    y = wl_fixed_to_int(y_w);
+-    if (display->scale != 1) {
+-        x = int(x * display->scale);
+-        y = int(y * display->scale);
+-    }
++    x = int(wl_fixed_to_double(x_w) * display->scale);
++    y = int(wl_fixed_to_double(y_w) * display->scale);
+     const struct layerFrame off = layer_offset(conn, surface);
+     x += off.x;
+     y += off.y;
+@@ -2505,12 +2497,8 @@ touch_handle_motion(void *data, struct wl_touch *,
+             ALOGE("%s:%d error in touch clock_gettime: %s",
+                   __FILE__, __LINE__, strerror(errno));
+         }
+-        x = wl_fixed_to_int(x_w);
+-        y = wl_fixed_to_int(y_w);
+-        if (display->scale != 1) {
+-            x = int(x * display->scale);
+-            y = int(y * display->scale);
+-        }
++        x = int(wl_fixed_to_double(x_w) * display->scale);
++        y = int(wl_fixed_to_double(y_w) * display->scale);
+         auto ts = conn->touch_surfaces.find(id);
+         const struct layerFrame off =
+             layer_offset(conn, ts == conn->touch_surfaces.end() ? nullptr : ts->second);
+@@ -3217,12 +3205,8 @@ tablet_tool_motion(void *data, struct zwp_tablet_tool_v2 *,
+             ALOGE("%s:%d error in touch clock_gettime: %s",
+                   __FILE__, __LINE__, strerror(errno));
+         }
+-        x = wl_fixed_to_int(x_w);
+-        y = wl_fixed_to_int(y_w);
+-        if (display->scale != 1) {
+-            x = int(x * display->scale);
+-            y = int(y * display->scale);
+-        }
++        x = int(wl_fixed_to_double(x_w) * display->scale);
++        y = int(wl_fixed_to_double(y_w) * display->scale);
+         const struct layerFrame off = layer_offset(conn, conn->tablet_surface);
+         x += off.x;
+         y += off.y;
+-- 
+2.55.0
+
