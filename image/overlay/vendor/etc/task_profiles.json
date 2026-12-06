@@ -1,0 +1,123 @@
+{
+  "Profiles": [
+    {
+      "Name": "LowIoPriority",
+      "Actions": [
+        {
+          "Name": "SetCgroupV2Attribute",
+          "Params": {
+            "Controller": "io",
+            "Interface": "bfq.weight",
+            "PropertyName": "ro.cgroup2.io.weight.low",
+            "DefaultValue": "100"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "NormalIoPriority",
+      "Actions": [
+        {
+          "Name": "SetCgroupV2Attribute",
+          "Params": {
+            "Controller": "io",
+            "Interface": "bfq.weight",
+            "PropertyName": "ro.cgroup2.io.weight.default",
+            "DefaultValue": "1000"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "HighIoPriority",
+      "Actions": [
+        {
+          "Name": "SetCgroupV2Attribute",
+          "Params": {
+            "Controller": "io",
+            "Interface": "bfq.weight",
+            "PropertyName": "ro.cgroup2.io.weight.default",
+            "DefaultValue": "1000"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "MaxIoPriority",
+      "Actions": [
+        {
+          "Name": "SetCgroupV2Attribute",
+          "Params": {
+            "Controller": "io",
+            "Interface": "bfq.weight",
+            "PropertyName": "ro.cgroup2.io.weight.default",
+            "DefaultValue": "1000"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "MaxPerformance",
+      "Actions": [
+        {
+          "Name": "WriteFile",
+          "Params": {
+            "FilePath": "/sys/fs/cgroup/apps/cpu.uclamp.min",
+            "ProcFilePath": "/sys/fs/cgroup/apps/cpu.uclamp.min",
+            "Value": "max"
+          }
+        },
+        {
+          "Name": "WriteFile",
+          "Params": {
+            "FilePath": "/sys/fs/cgroup/system/cpu.uclamp.min",
+            "ProcFilePath": "/sys/fs/cgroup/system/cpu.uclamp.min",
+            "Value": "max"
+          }
+        },
+        {
+          "Name": "WriteFile",
+          "Params": {
+            "FilePath": "/sys/fs/cgroup/<cgroup_dir>/uid_<uid>/cpu.uclamp.min",
+            "ProcFilePath": "/sys/fs/cgroup/<cgroup_dir>/uid_<uid>/cpu.uclamp.min",
+            "Value": "max"
+          }
+        },
+        {
+          "Name": "WriteFile",
+          "Params": {
+            "FilePath": "/sys/fs/cgroup/<cgroup_dir>/uid_<uid>/pid_<pid>/cpu.uclamp.min",
+            "ProcFilePath": "/sys/fs/cgroup/<cgroup_dir>/uid_<uid>/pid_<pid>/cpu.uclamp.min",
+            "Value": "max"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "HighPerformance",
+      "Actions": [
+        {
+          "Name": "WriteFile",
+          "Params": {
+            "FilePath": "/sys/fs/cgroup/<cgroup_dir>/uid_<uid>/pid_<pid>/cpu.uclamp.min",
+            "ProcFilePath": "/sys/fs/cgroup/<cgroup_dir>/uid_<uid>/pid_<pid>/cpu.uclamp.min",
+            "Value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "HighEnergySaving",
+      "Actions": [
+        {
+          "Name": "WriteFile",
+          "Params": {
+            "FilePath": "/sys/fs/cgroup/<cgroup_dir>/uid_<uid>/pid_<pid>/cpu.uclamp.min",
+            "ProcFilePath": "/sys/fs/cgroup/<cgroup_dir>/uid_<uid>/pid_<pid>/cpu.uclamp.min",
+            "Value": "0"
+          }
+        }
+      ]
+    }
+  ]
+}
