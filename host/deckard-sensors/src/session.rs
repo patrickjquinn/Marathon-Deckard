@@ -12,6 +12,7 @@ use rustix::net::{RecvFlags, SendFlags, recv, send};
 use rustix::time::{ClockId, clock_gettime};
 
 use crate::iio::Sensor;
+use crate::screen;
 use crate::wire::{self, Message, Request};
 
 const MIN_PERIOD: Duration = Duration::from_millis(10);
@@ -115,10 +116,17 @@ fn poll(
         return;
     };
     let on_change = sensor.kind.on_change();
+    let wake_up = sensor.kind.wake_up();
     let mut last = None;
     let mut failing = false;
     let mut next = Instant::now();
     while !stop.load(Ordering::Relaxed) {
+        if !wake_up {
+            screen::wait_while_off(stop);
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+        }
         let before = boottime_ns();
         match sensor.read() {
             Ok(sample) if !on_change || last != Some(sample) => {

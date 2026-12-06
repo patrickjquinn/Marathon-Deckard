@@ -66,6 +66,12 @@ value on activation) and stamps the sample on CLOCK_BOOTTIME, Android's
 sensor clock, at the middle of the read. Batching latency is ignored: there
 is no FIFO, every sample is sent at once.
 
+While Marathon's screen is off (`/data/deckard/display` reads `off`, which
+deckard-bridge writes as the Shell dozes), only wake-up sensors are read;
+the rest send nothing until it is on again, as on a phone whose processor
+sleeps. On the Q25, an app's accelerometer listener read at 50 Hz cost 369
+interrupts a second with the screen off; without the reads, 83.
+
 ## Socket
 
 One SOCK_SEQPACKET datagram per message: a little-endian `u32` type, then

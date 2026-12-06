@@ -2,6 +2,7 @@
 //! sensors HAL (docs/sensors.md) over `/data/deckard/sensors.sock`.
 
 mod iio;
+mod screen;
 mod session;
 mod wire;
 
@@ -100,6 +101,7 @@ fn main() -> Result<(), Error> {
     loop {
         if path.parent().is_some_and(Path::is_dir) {
             let listener = listen_at(&path)?;
+            screen::follow(path.with_file_name("display"));
             eprintln!(
                 "deckard-sensors: {} sensor(s) on {}",
                 sensors.len(),
