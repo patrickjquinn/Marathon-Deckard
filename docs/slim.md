@@ -531,7 +531,7 @@ image, and the plan for it.
 | SurfaceFlinger shader-cache priming, frame-buffer count (`ro.surface_flinger.max_frame_buffer_acquired_buffers`) | SurfaceFlinger properties | Priming off shipped (−35 MiB). Two frame buffers instead of three: to measure. |
 | Zygote preloads (`preloaded-classes`, GL preload `ro.zygote.disable_gl_preload`) | ZygoteInit | Removing `preloaded-classes` made it worse (E4). GL preload off: to measure. |
 | logd buffer sizes (`persist.logd.size`), perfetto/traced, incidentd, statsd | init rc files | traced, incidentd, storaged stopped (947e0d6). Smaller log buffers: to measure. statsd stays (system_server reports into it). |
-| Container CPU weight, cpusets, uclamp | host cgroups | The shell's lifecycle owns the container cgroup (freeze, `memory.high`); no change from this side. |
+| Container CPU weight, cpusets, uclamp | host cgroups | The shell's lifecycle owns the container cgroup (freeze, `memory.high`). In front, deckard-containerd sets the container's `cpu.uclamp.min` to the shell's foreground boost (little cores' capacity + 10%), and 0 behind. The overlay's `vendor/etc/task_profiles.json` boosts only top-app: MaxPerformance opens `apps`, `system` and the app's uid, and sets its pid cgroup to max; HighPerformance and HighEnergySaving set it back to 0. On the Jolla, F-Droid and Aurora went from the little cores to the big ones: Aurora frame p99 22-32 ms down to 9 ms, janky frames from 3.9% to 0-0.6%. |
 
 Sources:
 [AOSP go_defaults_common.mk](https://android.googlesource.com/platform/build/+/refs/tags/android-13.0.0_r83/target/product/go_defaults_common.mk),
