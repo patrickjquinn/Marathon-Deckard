@@ -197,6 +197,30 @@ pub async fn call_unit(bus: &zbus::Connection, call: UnitCall) -> zbus::Result<(
     manager_call(bus, method).await
 }
 
+/// The current graphical session: `graphical-session.target`'s invocation id.
+///
+/// # Errors
+/// systemd could not be asked.
+pub async fn graphical_session(bus: &zbus::Connection) -> zbus::Result<String> {
+    let manager = Proxy::new(bus, SYSTEMD, MANAGER_PATH, MANAGER).await?;
+    let path: OwnedObjectPath = manager
+        .call("LoadUnit", &("graphical-session.target",))
+        .await?;
+    let unit = Proxy::new(bus, SYSTEMD, path, UNIT_INTERFACE).await?;
+    let id: Vec<u8> = unit.get_property("InvocationID").await?;
+    Ok(hex::encode(id))
+}
+
+/// Whether `session` is new to `marker`, which then records it. A shell
+/// restart starts a new graphical session and stops Android with it, while
+/// `$XDG_RUNTIME_DIR` lives on under linger.
+pub fn first_in_session(marker: &Path, session: &str) -> bool {
+    if fs::read_to_string(marker).is_ok_and(|seen| seen == session) {
+        return false;
+    }
+    fs::write(marker, session).is_ok()
+}
+
 fn refresh(properties: &Proxy<'_>, runtime: &Runtime) -> zbus::Result<bool> {
     let values: HashMap<String, OwnedValue> =
         zbus::block_on(properties.call("GetAll", &(UNIT_INTERFACE,)))?;
@@ -277,5 +301,15 @@ mod tests {
         let saved: Value =
             serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
         assert_eq!(saved["startAtLogin"], false);
+    }
+
+    #[test]
+    fn android_starts_once_per_graphical_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("deckard-login");
+        assert!(first_in_session(&marker, "a1"));
+        assert!(!first_in_session(&marker, "a1"));
+        assert!(first_in_session(&marker, "b2"));
+        assert!(!first_in_session(&marker, "b2"));
     }
 }
