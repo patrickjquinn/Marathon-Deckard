@@ -12,7 +12,10 @@ display)
 	set -- "$1" $(cat /data/deckard/display)
 	case "$2" in
 	on) /system/bin/cmd power wakeup || exec /system/bin/cmd input keyevent KEYCODE_WAKEUP ;;
-	off) /system/bin/cmd power sleep || exec /system/bin/cmd input keyevent KEYCODE_SLEEP ;;
+	off)
+		/system/bin/cmd power sleep || /system/bin/cmd input keyevent KEYCODE_SLEEP
+		/system/bin/setprop ctl.start deckard-dexopt
+		;;
 	# Only a fresh boot: no window to keep drawn yet. Otherwise the
 	# composer HAL puts Android to sleep once its cards lose focus.
 	idle) [ "$1" = boot ] && { /system/bin/cmd power sleep || exec /system/bin/cmd input keyevent KEYCODE_SLEEP; } ;;

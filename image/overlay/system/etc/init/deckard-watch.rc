@@ -17,3 +17,12 @@ on property:sys.boot_completed=1
     exec_background - system system -- /system/bin/deckard-watch m /data/deckard palette
     exec_background - system system -- /system/bin/deckard-watch boot /data/deckard display
     start deckard-watch
+
+# Compiles apps after their first sessions (deckard-dexopt): pm compile
+# takes root or shell.
+service deckard-dexopt /system/bin/deckard-dexopt
+    class main
+    user shell
+    group shell
+    oneshot
+    disabled
