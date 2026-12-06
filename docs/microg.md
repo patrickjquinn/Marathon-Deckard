@@ -83,11 +83,13 @@ asks for 12 (from its merged manifest, against the image's
 | `CHANGE_DEVICE_IDLE_TEMP_WHITELIST` | push: lets the app a high-priority message is for run in Doze |
 | `UPDATE_APP_OPS_STATS`, `WATCH_APPOPS`, `UPDATE_DEVICE_STATS` | location on behalf of apps: attribution, their app ops, wake-lock accounting |
 | `DUMP` | DroidGuard (Play Integrity) dumps SurfaceFlinger and thermalservice since 0.3.16 (microG 90d4d8e); without it the verdict is empty |
+| `PROVIDE_DEFAULT_ENABLED_CREDENTIAL_SERVICE` | Sign in with Google through Credential Manager (`GetGoogleIdOption`, `GetSignInWithGoogleOption`), which Android 14+ hands to microG's `GoogleIdService`, a system credential provider. Android takes a system provider only from an app holding this permission (`CredentialProviderInfoFactory`). Without it Android logs "Provider is not a valid system provider" for microG's `GoogleIdService` and apps get `NoCredentialException` (the Claude app's "Continue with Google") |
 
 Denied: `LOCATION_HARDWARE`, `NETWORK_SCAN`, `MODIFY_PHONE_STATE` (microG's
 Wi-Fi and cell scanning; location comes from Marathon), `MANAGE_USB` and
 `START_ACTIVITIES_FROM_BACKGROUND` (FIDO over USB; no USB in the
-container), `INTERACT_ACROSS_USERS` (one user); and
+container), `PROVIDE_REMOTE_CREDENTIALS` (sign-in from another device),
+`INTERACT_ACROSS_USERS` (one user); and
 for Companion `INSTALL_PACKAGES` and `DELETE_PACKAGES` (Marathon's Store
 installs) and `INTERACT_ACROSS_USERS`.
 
