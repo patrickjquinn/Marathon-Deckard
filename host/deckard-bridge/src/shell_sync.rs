@@ -1,7 +1,7 @@
 //! Marathon state mirrored into Android's `/data/deckard`, where its
 //! deckard-watch service applies it: the ambience palette (empty when
-//! Settings switches Android's theming off) and Android's display power,
-//! which Android's own Doze follows.
+//! Settings switches Android's theming off), Android's display power,
+//! which Android's own Doze follows, and the NFC switch.
 
 use std::collections::HashMap;
 use std::fs;
@@ -31,6 +31,7 @@ const HIGHLIGHT: &str = "/desktop/jolla/theme/color/highlight";
 const SETTINGS_PATH: &str = "/org/marathonos/Shell/Settings";
 const SETTINGS_INTERFACE: &str = "org.marathonos.Shell.Settings1";
 const ANDROID_THEMING: &str = "androidTheming";
+const NFC_ENABLED: &str = "nfcEnabled";
 
 type State = HashMap<String, OwnedValue>;
 
@@ -211,6 +212,12 @@ pub fn sync_display(bus: &Connection, display: Arc<DisplaySync>) -> zbus::Result
 /// Settings' switch for Android's theming, on for a Shell without the
 /// switch; none when the Shell cannot be asked.
 fn android_theming(bus: &Connection) -> Option<bool> {
+    setting(bus, ANDROID_THEMING)
+}
+
+/// A switch in Settings, on for a Shell without it; none when the Shell
+/// cannot be asked.
+fn setting(bus: &Connection, name: &str) -> Option<bool> {
     let reply = bus.call_method(
         Some(SHELL_BUS_NAME),
         SETTINGS_PATH,
@@ -221,7 +228,7 @@ fn android_theming(bus: &Connection) -> Option<bool> {
     match zbus::block_on(reply).and_then(|reply| reply.body().deserialize::<State>()) {
         Ok(state) => Some(
             state
-                .get(ANDROID_THEMING)
+                .get(name)
                 .and_then(|on| bool::try_from(on).ok())
                 .unwrap_or(true),
         ),
@@ -310,5 +317,31 @@ pub fn sync_palette(bus: &Connection, path: &Path) -> zbus::Result<()> {
     ];
     let (bus, path) = (bus.clone(), path.to_owned());
     crate::follow(&bus.clone(), rules, move || refresh_palette(&bus, &path))?;
+    Ok(())
+}
+
+/// Writes Marathon's NFC switch, `on` or `off`, to `path` for Android's NFC
+/// to follow, again whenever the switch or the Shell's bus owner changes.
+///
+/// # Errors
+/// Returns the D-Bus error that prevented the subscription.
+pub fn sync_nfc(bus: &Connection, path: &Path) -> zbus::Result<()> {
+    let switch = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .path(SETTINGS_PATH)
+        .interface(SETTINGS_INTERFACE)
+        .member("PropertyChanged")
+        .add_arg(NFC_ENABLED);
+    let rules: Vec<(MatchRule<'static>, crate::Relevant)> = vec![
+        (switch.build()?, |_| true),
+        (crate::owner_changes(SHELL_BUS_NAME)?, |_| true),
+    ];
+    let (bus, path) = (bus.clone(), path.to_owned());
+    crate::follow(&bus.clone(), rules, move || {
+        if let Some(on) = setting(&bus, NFC_ENABLED) {
+            let state = if on { "on" } else { "off" };
+            write(&path, &format!("{state}\n"), &format!("Android NFC {state}"));
+        }
+    })?;
     Ok(())
 }

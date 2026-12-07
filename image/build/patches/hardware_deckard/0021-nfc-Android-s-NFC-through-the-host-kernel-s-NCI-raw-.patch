@@ -1,0 +1,511 @@
+From adfaeadaa04a348562a8c6a849318a82435e87aa Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 11:13:37 +0000
+Subject: [PATCH] nfc: Android's NFC through the host kernel's NCI raw device
+
+An AIDL android.hardware.nfc HAL (V2) that hands NCI packets between
+Android's NFC stack and the host's controller through the kernel's NCI
+raw device, /dev/nciN: each read() or write() is one packet, and the
+host's driver keeps the controller's power, clock and framing. Any NCI
+controller works; what one needs beyond NCI runs after CORE_INIT, chosen
+by the manufacturer ID the controller reports (Quirks.cpp): the
+ST21NFCD's NFC mode switch, its reset and second CORE_INIT, and its
+firmware traces kept from the stack.
+
+Opening the device waits up to 10 s while the host's own NFC (neard)
+still has the controller up; Marathon gives it up while Android runs.
+---
+ nfc/Android.bp                               |  18 ++
+ nfc/Nfc.cpp                                  | 257 +++++++++++++++++++
+ nfc/Nfc.h                                    |  71 +++++
+ nfc/Quirks.cpp                               |  54 ++++
+ nfc/android.hardware.nfc-service.deckard.rc  |   8 +
+ nfc/android.hardware.nfc-service.deckard.xml |   7 +
+ nfc/service.cpp                              |  18 ++
+ 7 files changed, 433 insertions(+)
+ create mode 100644 nfc/Android.bp
+ create mode 100644 nfc/Nfc.cpp
+ create mode 100644 nfc/Nfc.h
+ create mode 100644 nfc/Quirks.cpp
+ create mode 100644 nfc/android.hardware.nfc-service.deckard.rc
+ create mode 100644 nfc/android.hardware.nfc-service.deckard.xml
+ create mode 100644 nfc/service.cpp
+
+diff --git a/nfc/Android.bp b/nfc/Android.bp
+new file mode 100644
+index 0000000..34d2d57
+--- /dev/null
++++ b/nfc/Android.bp
+@@ -0,0 +1,18 @@
++cc_binary {
++    name: "android.hardware.nfc-service.deckard",
++    relative_install_path: "hw",
++    init_rc: ["android.hardware.nfc-service.deckard.rc"],
++    vintf_fragments: ["android.hardware.nfc-service.deckard.xml"],
++    vendor: true,
++    srcs: [
++        "Nfc.cpp",
++        "Quirks.cpp",
++        "service.cpp",
++    ],
++    shared_libs: [
++        "android.hardware.nfc-V2-ndk",
++        "libbase",
++        "libbinder_ndk",
++        "liblog",
++    ],
++}
+diff --git a/nfc/Nfc.cpp b/nfc/Nfc.cpp
+new file mode 100644
+index 0000000..04f1f88
+--- /dev/null
++++ b/nfc/Nfc.cpp
+@@ -0,0 +1,257 @@
++#define LOG_TAG "android.hardware.nfc-service.deckard"
++
++#include "Nfc.h"
++
++#include <android-base/logging.h>
++#include <android-base/properties.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <unistd.h>
++
++#include <chrono>
++
++namespace aidl::android::hardware::nfc {
++
++namespace {
++
++constexpr size_t kMaxPacket = 3 + 255;
++const char* const kDeviceProperty = "ro.vendor.deckard.nfc.device";
++const char* const kDefaultDevice = "/dev/nci0";
++
++bool isCoreResetNtf(const std::vector<uint8_t>& p) {
++    return p.size() >= 3 && p[0] == 0x60 && p[1] == 0x00;
++}
++
++}  // namespace
++
++bool Nfc::openDevice() {
++    std::string path = ::android::base::GetProperty(kDeviceProperty, kDefaultDevice);
++    // Busy while the host's own NFC (neard) still has the controller up; the
++    // host gives it up when Android's NFC is on.
++    int fd = -1;
++    for (int tries = 0; tries < 100; tries++) {
++        fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
++        if (fd >= 0 || errno != EBUSY) break;
++        usleep(100 * 1000);
++    }
++    if (fd < 0) {
++        PLOG(ERROR) << "open " << path;
++        return false;
++    }
++    if (pipe2(mStop, O_CLOEXEC) != 0) {
++        PLOG(ERROR) << "pipe";
++        ::close(fd);
++        return false;
++    }
++    mFd = fd;
++    mReader = std::thread(&Nfc::readLoop, this, fd, mStop[0]);
++    LOG(INFO) << "opened " << path;
++    return true;
++}
++
++void Nfc::closeDevice() {
++    if (mFd < 0) return;
++    char stop = 1;
++    (void)!::write(mStop[1], &stop, 1);
++    if (mReader.joinable()) mReader.join();
++    ::close(mStop[0]);
++    ::close(mStop[1]);
++    mStop[0] = mStop[1] = -1;
++    ::close(mFd);
++    mFd = -1;
++}
++
++void Nfc::readLoop(int fd, int stopFd) {
++    std::vector<uint8_t> buffer(kMaxPacket);
++    for (;;) {
++        struct pollfd fds[2] = {{fd, POLLIN, 0}, {stopFd, POLLIN, 0}};
++        if (poll(fds, 2, -1) < 0) {
++            if (errno == EINTR) continue;
++            PLOG(ERROR) << "poll";
++            return;
++        }
++        if (fds[1].revents) return;
++        if (fds[0].revents & (POLLERR | POLLHUP)) {
++            LOG(ERROR) << "controller gone";
++            if (auto callback = client()) callback->sendEvent(NfcEvent::ERROR, NfcStatus::ERR_TRANSPORT);
++            return;
++        }
++        ssize_t n = ::read(fd, buffer.data(), buffer.size());
++        if (n < 0) {
++            if (errno == EINTR || errno == EAGAIN) continue;
++            PLOG(ERROR) << "read";
++            continue;
++        }
++        std::vector<uint8_t> packet(buffer.begin(), buffer.begin() + n);
++        // NCI 2.0 CORE_RESET_NTF: reason, status, version, manufacturer.
++        if (isCoreResetNtf(packet) && packet.size() >= 7) mManufacturer = packet[6];
++        if (isControllerNoise(mManufacturer, packet)) continue;
++        if (mVerbose) LOG(INFO) << "rx " << n << " bytes, mt " << (packet[0] >> 5);
++        {
++            std::lock_guard<std::mutex> lock(mQuirkLock);
++            if (mQuirkActive) {
++                mQuirkQueue.push_back(std::move(packet));
++                mQuirkCv.notify_all();
++                continue;
++            }
++        }
++        if (auto callback = client()) callback->sendData(packet);
++    }
++}
++
++bool Nfc::exchange(const std::vector<uint8_t>& packet,
++                   bool (*match)(const std::vector<uint8_t>&), int timeoutMs) {
++    if (::write(mFd, packet.data(), packet.size()) != static_cast<ssize_t>(packet.size())) {
++        PLOG(ERROR) << "quirk write";
++        return false;
++    }
++    std::unique_lock<std::mutex> lock(mQuirkLock);
++    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
++    for (;;) {
++        while (!mQuirkQueue.empty()) {
++            std::vector<uint8_t> p = std::move(mQuirkQueue.front());
++            mQuirkQueue.pop_front();
++            if (match(p)) return true;
++        }
++        if (mQuirkCv.wait_until(lock, deadline) == std::cv_status::timeout && mQuirkQueue.empty())
++            return false;
++    }
++}
++
++std::shared_ptr<INfcClientCallback> Nfc::client() {
++    std::lock_guard<std::mutex> lock(mClientLock);
++    return mCallback;
++}
++
++void Nfc::setClient(std::shared_ptr<INfcClientCallback> callback) {
++    std::lock_guard<std::mutex> lock(mClientLock);
++    mCallback = std::move(callback);
++}
++
++void Nfc::onClientDied(void* cookie) {
++    static_cast<Nfc*>(cookie)->clientDied();
++}
++
++void Nfc::clientDied() {
++    LOG(WARNING) << "client died, closing";
++    std::lock_guard<std::mutex> lock(mLock);
++    closeDevice();
++    setClient(nullptr);
++}
++
++ndk::ScopedAStatus Nfc::open(const std::shared_ptr<INfcClientCallback>& callback) {
++    if (!callback) return ndk::ScopedAStatus::fromServiceSpecificError(int(NfcStatus::FAILED));
++    std::lock_guard<std::mutex> lock(mLock);
++    closeDevice();
++    setClient(callback);
++    mManufacturer = 0;
++    AIBinder_linkToDeath(callback->asBinder().get(), mDeath.get(), this);
++    bool ok = openDevice();
++    callback->sendEvent(NfcEvent::OPEN_CPLT, ok ? NfcStatus::OK : NfcStatus::FAILED);
++    return ok ? ndk::ScopedAStatus::ok()
++              : ndk::ScopedAStatus::fromServiceSpecificError(int(NfcStatus::FAILED));
++}
++
++ndk::ScopedAStatus Nfc::close(NfcCloseType type) {
++    std::lock_guard<std::mutex> lock(mLock);
++    if (!mCallback) return ndk::ScopedAStatus::fromServiceSpecificError(int(NfcStatus::FAILED));
++    LOG(INFO) << "close, type " << int(type);
++    closeDevice();
++    mCallback->sendEvent(NfcEvent::CLOSE_CPLT, NfcStatus::OK);
++    AIBinder_unlinkToDeath(mCallback->asBinder().get(), mDeath.get(), this);
++    setClient(nullptr);
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus Nfc::coreInitialized() {
++    std::shared_ptr<INfcClientCallback> callback;
++    uint8_t manufacturer;
++    {
++        std::lock_guard<std::mutex> lock(mLock);
++        callback = mCallback;
++        manufacturer = mManufacturer;
++        if (!callback || mFd < 0)
++            return ndk::ScopedAStatus::fromServiceSpecificError(int(NfcStatus::FAILED));
++    }
++    {
++        std::lock_guard<std::mutex> lock(mQuirkLock);
++        mQuirkActive = true;
++        mQuirkQueue.clear();
++    }
++    bool ok = runPostInitQuirks(*this, manufacturer);
++    {
++        std::lock_guard<std::mutex> lock(mQuirkLock);
++        mQuirkActive = false;
++        mQuirkQueue.clear();
++    }
++    callback->sendEvent(NfcEvent::POST_INIT_CPLT, ok ? NfcStatus::OK : NfcStatus::FAILED);
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus Nfc::factoryReset() {
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus Nfc::getConfig(NfcConfig* config) {
++    *config = NfcConfig{};
++    config->nfaPollBailOutMode = false;
++    config->presenceCheckAlgorithm = PresenceCheckAlgorithm::ISO_DEP_NAK;
++    config->maxIsoDepTransceiveLength = 0xFEFF;
++    // No secure element: every route is the host.
++    config->defaultRoute = 0x00;
++    config->defaultIsoDepRoute = 0x00;
++    config->defaultOffHostRoute = 0x00;
++    config->defaultOffHostRouteFelica = 0x00;
++    config->defaultSystemCodeRoute = 0x00;
++    config->defaultSystemCodePowerState = 0x3B;
++    config->offHostESEPipeId = 0x00;
++    config->offHostSIMPipeId = 0x00;
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus Nfc::powerCycle() {
++    std::lock_guard<std::mutex> lock(mLock);
++    if (!mCallback) return ndk::ScopedAStatus::fromServiceSpecificError(int(NfcStatus::FAILED));
++    closeDevice();
++    mManufacturer = 0;
++    bool ok = openDevice();
++    mCallback->sendEvent(NfcEvent::OPEN_CPLT, ok ? NfcStatus::OK : NfcStatus::FAILED);
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus Nfc::preDiscover() {
++    std::lock_guard<std::mutex> lock(mLock);
++    if (!mCallback) return ndk::ScopedAStatus::fromServiceSpecificError(int(NfcStatus::FAILED));
++    mCallback->sendEvent(NfcEvent::PRE_DISCOVER_CPLT, NfcStatus::OK);
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus Nfc::write(const std::vector<uint8_t>& data, int32_t* written) {
++    int fd;
++    {
++        std::lock_guard<std::mutex> lock(mLock);
++        fd = mFd;
++    }
++    *written = 0;
++    if (fd < 0 || data.empty() || data.size() > kMaxPacket)
++        return ndk::ScopedAStatus::fromServiceSpecificError(int(NfcStatus::FAILED));
++    ssize_t n = ::write(fd, data.data(), data.size());
++    if (n < 0) {
++        PLOG(ERROR) << "write";
++        return ndk::ScopedAStatus::fromServiceSpecificError(int(NfcStatus::ERR_TRANSPORT));
++    }
++    *written = static_cast<int32_t>(n);
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus Nfc::setEnableVerboseLogging(bool enable) {
++    mVerbose = enable;
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus Nfc::isVerboseLoggingEnabled(bool* enabled) {
++    *enabled = mVerbose;
++    return ndk::ScopedAStatus::ok();
++}
++
++}  // namespace aidl::android::hardware::nfc
+diff --git a/nfc/Nfc.h b/nfc/Nfc.h
+new file mode 100644
+index 0000000..5230ba4
+--- /dev/null
++++ b/nfc/Nfc.h
+@@ -0,0 +1,71 @@
++#pragma once
++
++#include <aidl/android/hardware/nfc/BnNfc.h>
++#include <aidl/android/hardware/nfc/INfcClientCallback.h>
++
++#include <atomic>
++#include <condition_variable>
++#include <deque>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++namespace aidl::android::hardware::nfc {
++
++// Android's NFC HAL over the kernel's NCI raw device: each read() or write()
++// on /dev/nciN is one NCI packet, and the kernel driver keeps the
++// controller's power, clock and framing. The controller-specific steps
++// (Quirks.cpp) run between Android's CORE_INIT and its discovery.
++class Nfc : public BnNfc {
++  public:
++    ndk::ScopedAStatus open(const std::shared_ptr<INfcClientCallback>& callback) override;
++    ndk::ScopedAStatus close(NfcCloseType type) override;
++    ndk::ScopedAStatus coreInitialized() override;
++    ndk::ScopedAStatus factoryReset() override;
++    ndk::ScopedAStatus getConfig(NfcConfig* config) override;
++    ndk::ScopedAStatus powerCycle() override;
++    ndk::ScopedAStatus preDiscover() override;
++    ndk::ScopedAStatus write(const std::vector<uint8_t>& data, int32_t* written) override;
++    ndk::ScopedAStatus setEnableVerboseLogging(bool enable) override;
++    ndk::ScopedAStatus isVerboseLoggingEnabled(bool* enabled) override;
++
++    // For Quirks.cpp: sends a packet the stack never sees and waits for the
++    // first packet `match` accepts, also kept from the stack.
++    bool exchange(const std::vector<uint8_t>& packet,
++                  bool (*match)(const std::vector<uint8_t>&), int timeoutMs);
++
++  private:
++    bool openDevice();
++    void closeDevice();
++    void readLoop(int fd, int stopFd);
++    void clientDied();
++    std::shared_ptr<INfcClientCallback> client();
++    void setClient(std::shared_ptr<INfcClientCallback> callback);
++    static void onClientDied(void* cookie);
++
++    // mLock serialises the calls; mClientLock guards mCallback, which the
++    // reader thread uses while a call may hold mLock and wait for it.
++    std::mutex mLock;
++    std::mutex mClientLock;
++    std::shared_ptr<INfcClientCallback> mCallback;
++    ndk::ScopedAIBinder_DeathRecipient mDeath{AIBinder_DeathRecipient_new(onClientDied)};
++    int mFd = -1;
++    int mStop[2] = {-1, -1};
++    std::thread mReader;
++    bool mVerbose = false;
++    // Manufacturer ID from the last CORE_RESET_NTF.
++    std::atomic<uint8_t> mManufacturer{0};
++
++    // While a quirk runs, packets go to it instead of the stack.
++    std::mutex mQuirkLock;
++    std::condition_variable mQuirkCv;
++    bool mQuirkActive = false;
++    std::deque<std::vector<uint8_t>> mQuirkQueue;
++};
++
++// Controller-specific steps after CORE_INIT, chosen by manufacturer ID.
++bool runPostInitQuirks(Nfc& nfc, uint8_t manufacturer);
++// Packets the controller sends that are for no NCI stack, such as firmware traces.
++bool isControllerNoise(uint8_t manufacturer, const std::vector<uint8_t>& packet);
++
++}  // namespace aidl::android::hardware::nfc
+diff --git a/nfc/Quirks.cpp b/nfc/Quirks.cpp
+new file mode 100644
+index 0000000..06a40a5
+--- /dev/null
++++ b/nfc/Quirks.cpp
+@@ -0,0 +1,54 @@
++#define LOG_TAG "android.hardware.nfc-service.deckard"
++
++#include <android-base/logging.h>
++
++#include "Nfc.h"
++
++namespace aidl::android::hardware::nfc {
++
++namespace {
++
++constexpr uint8_t kStMicroelectronics = 0x02;
++constexpr int kTimeoutMs = 1000;
++
++bool isCoreResetNtf(const std::vector<uint8_t>& p) {
++    return p.size() >= 3 && p[0] == 0x60 && p[1] == 0x00;
++}
++
++bool isCoreInitRsp(const std::vector<uint8_t>& p) {
++    return p.size() >= 4 && p[0] == 0x40 && p[1] == 0x01;
++}
++
++// The ST21NFCD starts in a mode without RF. Turning NFC mode on restarts it:
++// it reports CORE_RESET_NTF (reason 0xa0) and rejects everything until it
++// has seen CORE_INIT again. ST's own HAL does the same after CORE_INIT.
++bool stNfcMode(Nfc& nfc) {
++    if (!nfc.exchange({0x2F, 0x02, 0x02, 0x02, 0x01}, isCoreResetNtf, kTimeoutMs)) {
++        LOG(ERROR) << "ST: no reset after NFC mode on";
++        return false;
++    }
++    if (!nfc.exchange({0x20, 0x01, 0x02, 0x00, 0x00}, isCoreInitRsp, kTimeoutMs)) {
++        LOG(ERROR) << "ST: no CORE_INIT_RSP after the mode switch";
++        return false;
++    }
++    return true;
++}
++
++}  // namespace
++
++bool isControllerNoise(uint8_t manufacturer, const std::vector<uint8_t>& packet) {
++    // The ST21NFCD's firmware trace notifications (proprietary GID 0xF, OID 0x02).
++    return manufacturer == kStMicroelectronics && packet.size() >= 2 && packet[0] == 0x6F &&
++           packet[1] == 0x02;
++}
++
++bool runPostInitQuirks(Nfc& nfc, uint8_t manufacturer) {
++    switch (manufacturer) {
++        case kStMicroelectronics:
++            return stNfcMode(nfc);
++        default:
++            return true;
++    }
++}
++
++}  // namespace aidl::android::hardware::nfc
+diff --git a/nfc/android.hardware.nfc-service.deckard.rc b/nfc/android.hardware.nfc-service.deckard.rc
+new file mode 100644
+index 0000000..c5204f1
+--- /dev/null
++++ b/nfc/android.hardware.nfc-service.deckard.rc
+@@ -0,0 +1,8 @@
++on early-boot
++    chown nfc nfc /dev/nci0
++    chmod 0660 /dev/nci0
++
++service vendor.nfc_hal_service /vendor/bin/hw/android.hardware.nfc-service.deckard
++    class early_hal
++    user nfc
++    group nfc
+diff --git a/nfc/android.hardware.nfc-service.deckard.xml b/nfc/android.hardware.nfc-service.deckard.xml
+new file mode 100644
+index 0000000..6506437
+--- /dev/null
++++ b/nfc/android.hardware.nfc-service.deckard.xml
+@@ -0,0 +1,7 @@
++<manifest version="1.0" type="device">
++    <hal format="aidl">
++        <name>android.hardware.nfc</name>
++        <version>2</version>
++        <fqname>INfc/default</fqname>
++    </hal>
++</manifest>
+diff --git a/nfc/service.cpp b/nfc/service.cpp
+new file mode 100644
+index 0000000..dfec179
+--- /dev/null
++++ b/nfc/service.cpp
+@@ -0,0 +1,18 @@
++#define LOG_TAG "android.hardware.nfc-service.deckard"
++
++#include <android-base/logging.h>
++#include <android/binder_manager.h>
++#include <android/binder_process.h>
++
++#include "Nfc.h"
++
++using aidl::android::hardware::nfc::Nfc;
++
++int main() {
++    ABinderProcess_setThreadPoolMaxThreadCount(0);
++    auto nfc = ndk::SharedRefBase::make<Nfc>();
++    const std::string instance = std::string(Nfc::descriptor) + "/default";
++    CHECK_EQ(AServiceManager_addService(nfc->asBinder().get(), instance.c_str()), STATUS_OK);
++    ABinderProcess_joinThreadPool();
++    return 1;
++}
+-- 
+2.55.0
+

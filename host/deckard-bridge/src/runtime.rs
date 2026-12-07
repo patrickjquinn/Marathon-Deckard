@@ -81,6 +81,7 @@ impl Runtime {
             ("uptimeSeconds".into(), snapshot.uptime_seconds.into()),
             ("startAtLogin".into(), snapshot.start_at_login.into()),
             ("hasApps".into(), snapshot.has_android_apps.into()),
+            ("nfc".into(), has_nci_device(Path::new("/dev")).into()),
         ])
     }
 
@@ -157,6 +158,19 @@ fn read_policy(path: &Path) -> Map<String, Value> {
     let policy = fs::read(path).ok();
     let policy = policy.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     policy.map(crate::object).unwrap_or_default()
+}
+
+/// The host has an NFC controller that Android's NFC HAL can take: the
+/// kernel's NCI raw device, `/dev/nciN`.
+fn has_nci_device(dev: &Path) -> bool {
+    fs::read_dir(dev).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            name.to_string_lossy()
+                .strip_prefix("nci")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
 }
 
 fn has_apps(path: &Path) -> bool {
@@ -267,6 +281,18 @@ pub fn watch_unit(
 #[allow(clippy::unwrap_used, reason = "tests use local temporary fixtures")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_nci_raw_device_means_android_can_have_nfc() {
+        let dev = tempfile::tempdir().unwrap();
+        assert!(!has_nci_device(dev.path()));
+        for name in ["nci", "ncix", "video0"] {
+            fs::write(dev.path().join(name), "").unwrap();
+        }
+        assert!(!has_nci_device(dev.path()));
+        fs::write(dev.path().join("nci0"), "").unwrap();
+        assert!(has_nci_device(dev.path()));
+    }
 
     #[test]
     fn runtime_snapshot_and_policy_match_settings_keys() {

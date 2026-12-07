@@ -21,4 +21,11 @@ display)
 	idle) [ "$1" = boot ] && { /system/bin/cmd power sleep || exec /system/bin/cmd input keyevent KEYCODE_SLEEP; } ;;
 	esac
 	;;
+nfc)
+	# Marathon's NFC switch; nothing on a phone without NFC.
+	case "$(cat /data/deckard/nfc)" in
+	on) exec /system/bin/svc nfc enable ;;
+	off) exec /system/bin/svc nfc disable ;;
+	esac
+	;;
 esac

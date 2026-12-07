@@ -416,6 +416,8 @@ fn main() -> Result<(), Error> {
     deckard_bridge::report("unit watch failed", watch);
     let palette = shell_sync::sync_palette(&bus, &data.join("deckard/palette"));
     deckard_bridge::report("palette sync failed", palette);
+    let nfc = shell_sync::sync_nfc(&bus, &data.join("deckard/nfc"));
+    deckard_bridge::report("NFC sync failed", nfc);
     let marker = dirs::runtime_dir()
         .unwrap_or_else(env::temp_dir)
         .join("deckard-login");
