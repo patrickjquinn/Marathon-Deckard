@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 10:37:10 +0000
+Subject: [PATCH] hwcomposer: Tick on the host's vblanks
+
+The vsync thread slept a fixed period worked out from the output's
+refresh rate, rounded down to whole hertz (90 for the Jolla's 90.41 Hz
+panel, 71 for the Q25's 70.93 Hz one), and reported the moment it woke
+as the vsync time. It moved to the host's presentation time only when a
+presented event arrived, so Android's vsync drifted across the host's
+frame and snapped back. On the Jolla it beat against the panel every
+2.4 seconds; each pass across the shell's latch showed one Android
+frame twice and dropped the next.
+
+Tick on the host's grid instead: its last presented vblank plus whole
+periods of the refresh it reports with each presented event. Sleep to
+the vblank's absolute time and report that time, as a display does,
+never twice in one vblank.
+---
+ hwcomposer/hwcomposer.cpp | 55 ++++++++++++++++++++++++++-------------
+ hwcomposer/hwcomposer.h   |  3 +++
+ 2 files changed, 40 insertions(+), 18 deletions(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index d499b4f..59a6f9a 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -411,13 +411,13 @@ static void nudge_stale_task_streams_mode(deckard_hwc_composer_device_1 *pdev) {
+         request_frame(pdev->display);
+ }
+ 
+-static long time_to_sleep_to_next_vsync(struct timespec *rt, uint64_t last_vsync_ns, unsigned vsync_period_ns)
++/* The first host vblank after `after`: the host's last presented frame plus
++ * whole periods of its own. */
++static uint64_t next_vsync_after(uint64_t after, uint64_t last_vsync_ns, uint64_t period_ns)
+ {
+-    uint64_t now = (uint64_t)rt->tv_sec * 1e9 + rt->tv_nsec;
+-    uint64_t frames_since_last_vsync = (now - last_vsync_ns) / vsync_period_ns + 1;
+-    uint64_t next_vsync = last_vsync_ns + frames_since_last_vsync * vsync_period_ns;
+-
+-    return next_vsync - now;
++    if (after < last_vsync_ns)
++        return last_vsync_ns;
++    return last_vsync_ns + ((after - last_vsync_ns) / period_ns + 1) * period_ns;
+ }
+ 
+ static bool vsync_wanted(deckard_hwc_composer_device_1 *pdev) {
+@@ -431,6 +431,7 @@ static void* hwc_vsync_thread(void* data) {
+ 
+     auto last_nudge = std::chrono::steady_clock::now();
+     struct timespec rt;
++    uint64_t tick_ns = 0;
+ 
+     while (true) {
+         if (!vsync_wanted(pdev) && !display->want_frame && display->focus_request < 0) {
+@@ -449,13 +450,21 @@ static void* hwc_vsync_thread(void* data) {
+                 ALOGE("%s:%d error in vsync thread clock_gettime: %s",
+                       __FILE__, __LINE__, strerror(errno));
+             }
+-            struct timespec wait_time;
+-            wait_time.tv_sec = 0;
+-            wait_time.tv_nsec = time_to_sleep_to_next_vsync(&rt, pdev->last_vsync_ns, pdev->vsync_period_ns);
+-            if (nanosleep(&wait_time, NULL) == -1) {
+-                if (errno == EINTR)
+-                    break;
+-                ALOGE("error in vsync thread: %s", strerror(errno));
++            /* Tick on the host's vblanks, never twice in one: a fresh
++             * presentation time can pull the grid a little earlier. */
++            const uint64_t period = pdev->host_period_ns;
++            const uint64_t now = (uint64_t)rt.tv_sec * 1000000000ULL + rt.tv_nsec;
++            const uint64_t after = std::max(now, tick_ns + period / 2);
++            tick_ns = next_vsync_after(after, pdev->last_vsync_ns, period);
++            struct timespec at = {
++                .tv_sec = (time_t)(tick_ns / 1000000000ULL),
++                .tv_nsec = (long)(tick_ns % 1000000000ULL),
++            };
++            int err;
++            while ((err = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &at, NULL)) == EINTR) {
++            }
++            if (err != 0) {
++                ALOGE("error in vsync thread: %s", strerror(err));
+                 continue;
+             }
+         }
+@@ -482,12 +491,18 @@ static void* hwc_vsync_thread(void* data) {
+             continue;
+         }
+ 
++        /* A display's vsync carries the vblank's time, not the moment its
++         * thread got to run. Waking without a tick (a frame or focus request)
++         * reports the vblank before now. */
+         if (clock_gettime(CLOCK_MONOTONIC, &rt) == -1) {
+             ALOGE("%s:%d error in vsync thread clock_gettime: %s",
+                   __FILE__, __LINE__, strerror(errno));
+         }
+-        int64_t timestamp = (uint64_t)rt.tv_sec * 1e9 + rt.tv_nsec;
+-        pdev->procs->vsync(pdev->procs, 0, timestamp);
++        const uint64_t now_ns = (uint64_t)rt.tv_sec * 1000000000ULL + rt.tv_nsec;
++        const uint64_t period = pdev->host_period_ns;
++        if (tick_ns == 0 || now_ns - tick_ns >= period)
++            tick_ns = next_vsync_after(now_ns, pdev->last_vsync_ns, period) - period;
++        pdev->procs->vsync(pdev->procs, 0, (int64_t)tick_ns);
+         ATRACE_END();
+     }
+ 
+@@ -506,7 +521,7 @@ feedback_presented(void *data,
+            uint32_t tv_sec_hi,
+            uint32_t tv_sec_lo,
+            uint32_t tv_nsec,
+-           uint32_t,
++           uint32_t refresh,
+            uint32_t,
+            uint32_t,
+            uint32_t)
+@@ -514,7 +529,10 @@ feedback_presented(void *data,
+     auto *pdev = static_cast<deckard_hwc_composer_device_1 *>(data);
+     wp_presentation_feedback_destroy(feedback);
+ 
+-    pdev->last_vsync_ns = (((uint64_t)tv_sec_hi << 32) + tv_sec_lo) * 1e9 + tv_nsec;
++    // 240 Hz to 10 Hz; 0 means the host does not know its rate.
++    if (refresh >= 4000000 && refresh <= 100000000)
++        pdev->host_period_ns = refresh;
++    pdev->last_vsync_ns = (((uint64_t)tv_sec_hi << 32) + tv_sec_lo) * 1000000000ULL + tv_nsec;
+ }
+ 
+ static void
+@@ -1350,7 +1368,8 @@ static int hwc_open(const struct hw_module_t* module, const char* name,
+     // Off until SurfaceFlinger enables it, as HWC1 and HWC2 specify.
+     pdev->vsync_callback_enabled = false;
+     if (pdev->display->refresh > 1000 && pdev->display->refresh < 1000000)
+-        pdev->vsync_period_ns = 1000 * 1000 * 1000 / (pdev->display->refresh / 1000);
++        pdev->vsync_period_ns = 1000000000000LL / pdev->display->refresh;
++    pdev->host_period_ns = pdev->vsync_period_ns;
+ 
+     struct timespec rt;
+     if (clock_gettime(CLOCK_MONOTONIC, &rt) == -1) {
+diff --git a/hwcomposer/hwcomposer.h b/hwcomposer/hwcomposer.h
+index c7dc62b..a3a07e3 100644
+--- a/hwcomposer/hwcomposer.h
++++ b/hwcomposer/hwcomposer.h
+@@ -76,6 +76,9 @@ struct deckard_hwc_composer_device_1 : hwc_composer_device_1_t {
+      * in the one before. */
+     uint64_t compositions = 1;
+     std::atomic<uint64_t> last_vsync_ns;
++    /* The host's own frame period, from its presentation feedback; the
++     * vsync ticks keep to it. */
++    std::atomic<uint32_t> host_period_ns;
+ 
+     int timeline_fd;
+     int next_sync_point;
