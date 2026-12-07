@@ -97,6 +97,7 @@ those that needed changes for 23.2.
 | system/core | ueventd coldboot reads uevent files instead of writing them | new |
 | system/sepolicy | getopt() results in an int (char is unsigned on arm64) | DGX |
 | vendor/extra/init | waydroid-init detects Halium by a populated /vendor_extra | new |
+| vendor/extra/init | deckard-init lists a V4L2 decoder's codecs only when it decodes to linear NV12, which c2.ffmpeg reads (MediaTek's tiled formats only with ro.deckard.hwdecode.tiled=1) | new |
 | vendor/lineage | build-manifest.xml runs repo with the host python3 on arm64 | new |
 
 Not taken from the DGX set: vendor/lineage kernel host tools (Waydroid
