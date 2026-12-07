@@ -5,8 +5,8 @@ Subject: [PATCH] device: Build Deckard's NFC HAL
 
 android.hardware.nfc-service.deckard (hardware/deckard/nfc) gives
 Android's NFC stack the host's controller through the kernel's NCI raw
-device. Android declares NFC only on hosts that have one (deckard-container
-writes the feature to host-permissions), so the HAL idles elsewhere.
+device. Android declares NFC only on hosts that have one, so the HAL
+idles elsewhere.
 ---
  device.mk | 4 ++++
  1 file changed, 4 insertions(+)

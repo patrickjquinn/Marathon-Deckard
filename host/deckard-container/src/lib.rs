@@ -7,7 +7,6 @@ pub mod config;
 pub mod dbus;
 pub mod devices;
 pub mod drivers;
-pub mod features;
 pub mod hardware;
 pub mod initializer;
 pub mod initializer_dbus;
