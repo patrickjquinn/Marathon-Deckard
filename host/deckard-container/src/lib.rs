@@ -19,6 +19,7 @@ pub mod power;
 mod pressure;
 pub mod properties;
 mod resources;
+pub mod selinux;
 pub mod session_config;
 
 pub use deckard_launch::Result;

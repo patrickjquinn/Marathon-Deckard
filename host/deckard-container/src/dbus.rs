@@ -201,6 +201,7 @@ struct Backend {
     hardware_stop: Option<Arc<AtomicBool>>,
     lan: Option<Relay>,
     suspend_stops: bool,
+    selinux: crate::selinux::Mode,
     /// Android is stopped but its mounts and network are still up.
     teardown_pending: bool,
     resource_profile: crate::resources::Profile,
@@ -244,6 +245,7 @@ impl Backend {
             _ => return Err("invalid mount_overlays".into()),
         };
         self.suspend_stops = config::get_or_default(&text, "suspend_action") == Some("stop");
+        self.selinux = crate::selinux::Mode::from_config(cfg::get(&text, "selinux"))?;
         let userns = match config::get_or_default(&text, "userns") {
             Some("True") => true,
             Some("False") => false,
@@ -320,6 +322,11 @@ impl Backend {
             &stage,
             userns,
         )?;
+        // Fail-open: Android starts without the policy rather than not at all.
+        match crate::selinux::apply(self.selinux, &crate::selinux::Paths::production()) {
+            Ok(outcome) => eprintln!("deckard-containerd: SELinux: {outcome:?}"),
+            Err(error) => eprintln!("deckard-containerd: SELinux policy not loaded: {error}"),
+        }
         let started = properties::write(&self.manager.mounts.work, fields, uid)
             .and_then(|()| self.manager.start());
         if let Err(error) = started {
@@ -488,6 +495,7 @@ impl ContainerService {
             hardware_stop: None,
             lan: None,
             suspend_stops: false,
+            selinux: crate::selinux::Mode::Off,
             teardown_pending: false,
             resource_profile: crate::resources::Profile::Background,
             power: crate::power::Power::load(crate::resources::front_boost(
