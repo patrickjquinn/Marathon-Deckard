@@ -852,16 +852,18 @@ impl Intents {
 
     /// The Android app in front opened another app's task (an install
     /// confirmation, a permission prompt), or one returned: Marathon shows
-    /// that app's window too, as Android would.
+    /// that app's window too, as Android would. When Marathon won't (the
+    /// phone is locked), DeckardSystem hears it, so the app pauses.
     fn follow(&self, pkg: &str) {
         if !ids::is_package_name(pkg) {
             return eprintln!("deckard-bridge: follow refused: bad package");
         }
         let id = keel::app_id(pkg);
-        let bus = self.bus.clone();
+        let (this, pkg) = (self.clone(), pkg.to_owned());
         self.tasks.spawn(&self.bus, "deckard-follow", async move {
-            if !expect_window(&bus, &id, FOLLOW_TIMEOUT).await {
+            if !expect_window(&this.bus, &id, FOLLOW_TIMEOUT).await {
                 eprintln!("deckard-bridge: the Shell would not show {id}");
+                this.send(json!({"t": "unshown", "pkg": pkg}));
             }
         });
     }

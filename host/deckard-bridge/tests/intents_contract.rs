@@ -219,6 +219,42 @@ fn focus_is_read_when_the_bridge_starts_after_the_app() {
     zbus::block_on(shell.release_name("org.marathonos.Shell")).unwrap();
 }
 
+/// A Shell that shows Android's windows unless locked.
+struct Lockable(bool);
+
+#[interface(name = "org.marathonos.Shell.Navigation1")]
+impl Lockable {
+    fn get_foreground_app(&self) -> String {
+        String::new()
+    }
+
+    fn expect_app_window(&self, _app_id: String) -> bool {
+        !self.0
+    }
+}
+
+#[test]
+fn an_app_the_shell_will_not_show_is_told_unshown() {
+    let Some(_bus) = private_bus() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    for locked in [false, true] {
+        let shell = serve(
+            "org.marathonos.Shell",
+            "/org/marathonos/Shell/Navigation",
+            Lockable(locked),
+        );
+        let (_bus, intents, sent) = start(&dir.path().join("xfer"), dir.path());
+        send(&intents, json!({"t":"follow","pkg":"io.heckel.ntfy"}));
+        if locked {
+            let unshown = map(json!({"t":"unshown","pkg":"io.heckel.ntfy"}));
+            assert_eq!(sent.next(), unshown);
+        } else {
+            assert!(sent.none_after(Duration::from_millis(300)));
+        }
+        zbus::block_on(shell.release_name("org.marathonos.Shell")).unwrap();
+    }
+}
+
 /// Marathon Camera's Keel Actions: answers camera.capture when the test says.
 struct Camera(Sender<String>, Receiver<Option<String>>);
 

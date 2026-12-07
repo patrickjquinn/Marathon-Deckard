@@ -376,6 +376,21 @@ final class WindowFit {
         return false;
     }
 
+    /**
+     * Marathon would not show pkg, which Android put in front on its own
+     * (the phone is locked). It pauses under the switcher's overlay, as if
+     * Marathon's switcher showed it, and keeps its window for Marathon to
+     * show after unlock; the next focus from Marathon replaces this.
+     */
+    static void unshown(String pkg) {
+        if (handler == null || pkg == null) return;
+        handler.post(() -> {
+            if (!marathonFront.isEmpty() || !pkg.equals(focusedPackage())) return;
+            switcherApp = pkg;
+            showSwitcher();
+        });
+    }
+
     private static void follow(String pkg) {
         try {
             HostLink.get().send(new org.json.JSONObject().put("t", "follow").put("pkg", pkg));
@@ -460,6 +475,7 @@ final class WindowFit {
             // A dialog that closed hands Android's focus back to its caller.
             String focused = focusedPackage();
             if (focused != null && !lastShown.isEmpty() && !focused.equals(lastShown)
+                    && !focused.equals(SWITCHER.getPackageName())
                     && related(lastShown, focused)) follow(focused);
             else showHome();
             return;
