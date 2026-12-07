@@ -475,6 +475,7 @@ final class WindowFit {
             // A dialog that closed hands Android's focus back to its caller.
             String focused = focusedPackage();
             if (focused != null && !lastShown.isEmpty() && !focused.equals(lastShown)
+                    && !focused.equals(SWITCHER.getPackageName())
                     && related(lastShown, focused)) follow(focused);
             else showHome();
             return;
