@@ -27,6 +27,21 @@ def keyname(cert):
         return mine[cert]
     t = test.get(cert)
     return None if t is None else K + "/" + key_for.get(t, t)
+def make_key(path, name):
+    """A new RSA-4096 key and certificate for a module APK, kept with the others."""
+    pem = path + ".key.pem"
+    old = os.umask(0o077)
+    try:
+        subprocess.run(["openssl", "genrsa", "-f4", "-out", pem, "4096"], check=True, capture_output=True)
+        subprocess.run(["openssl", "req", "-new", "-x509", "-sha256", "-key", pem, "-out", path + ".x509.pem",
+                        "-days", "10000", "-subj", "/C=IE/O=Marathon OS/OU=Deckard/CN=Marathon OS Android " + name],
+                       check=True, capture_output=True)
+        subprocess.run(["openssl", "pkcs8", "-in", pem, "-topk8", "-outform", "DER", "-out", path + ".pk8", "-nocrypt"],
+                       check=True, capture_output=True)
+    finally:
+        os.remove(pem) if os.path.exists(pem) else None
+        os.umask(old)
+    print("new key", name)
 def apkcert(path):
     out = subprocess.run([sys.executable, HERE + "/apkcert.py", path], capture_output=True, text=True).stdout
     return out.split()[0]
@@ -54,7 +69,7 @@ for root, _, files in os.walk(ind):
                         base = os.path.basename(a)[:-4]
                         k = K + "/apk-" + base
                         if not os.path.exists(k + ".pk8"):
-                            raise SystemExit("no key for " + base + ": generate " + k + ".pk8/.x509.pem first")
+                            make_key(k, "apk-" + base)
                     apk_keys[os.path.basename(a)] = k
             signed = apex_utils.SignApex(H + "/bin/avbtool", open(src, "rb").read(), K + "/" + name + ".pem", K + "/" + name, None, apk_keys, {}, False)
             shutil.move(signed, dst)
