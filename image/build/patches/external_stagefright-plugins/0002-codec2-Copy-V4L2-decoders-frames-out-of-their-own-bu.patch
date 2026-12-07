@@ -1,0 +1,760 @@
+From 6702bb6c68acbbe4d1d450ae1d24aa449181a52b Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 11:20:01 +0000
+Subject: [PATCH 1/2] codec2: Copy V4L2 decoders' frames out of their own
+ buffers
+
+A V4L2 decoder's frames can be tiled (MediaTek's MM21), which no
+software pixel format or swscale describes, so the hardware decoders of
+such phones were unusable here. Take the frames as DRM PRIME and copy
+each one into the output buffer ourselves: C2FFMPEGDrmFrame picks the
+copy by the frame's DRM format and modifier (linear NV12, MediaTek's
+16x32 tiles), with libyuv, in one pass in place of the swscale copy.
+
+The DRM PRIME path is opt-in, with ro.deckard.hwdecode.tiled=1, until
+it is proven on a device; without it a V4L2 decoder's frames come as
+before.
+
+If the V4L2 decoder will not open, decode in software.
+---
+ codec2/Android.mk                       |   5 +-
+ codec2/C2FFMPEGDrmFrame.cpp             | 226 ++++++++++++++++++++++++
+ codec2/C2FFMPEGDrmFrame.h               |  76 ++++++++
+ codec2/C2FFMPEGVideoDecodeComponent.cpp |  87 ++++++++-
+ codec2/C2FFMPEGVideoDecodeComponent.h   |   3 +
+ codec2/tests/drm_frame_test.cpp         | 193 ++++++++++++++++++++
+ codec2/tests/run.sh                     |  12 ++
+ 7 files changed, 599 insertions(+), 3 deletions(-)
+ create mode 100644 codec2/C2FFMPEGDrmFrame.cpp
+ create mode 100644 codec2/C2FFMPEGDrmFrame.h
+ create mode 100644 codec2/tests/drm_frame_test.cpp
+ create mode 100755 codec2/tests/run.sh
+
+diff --git a/codec2/Android.mk b/codec2/Android.mk
+index a9fcc48..74db7fa 100644
+--- a/codec2/Android.mk
++++ b/codec2/Android.mk
+@@ -28,6 +28,7 @@ LOCAL_REQUIRED_MODULES := \
+ LOCAL_SRC_FILES := \
+ 	C2FFMPEGAudioDecodeComponent.cpp \
+ 	C2FFMPEGAudioDecodeInterface.cpp \
++	C2FFMPEGDrmFrame.cpp \
+ 	C2FFMPEGVideoDecodeComponent.cpp \
+ 	C2FFMPEGVideoDecodeInterface.cpp \
+ 	C2FFMPEGVideoUtils.cpp \
+@@ -53,8 +54,10 @@ LOCAL_SHARED_LIBRARIES := \
+ 	libswresample \
+ 	libswscale \
+ 	libutils
++LOCAL_STATIC_LIBRARIES := libyuv_static
++LOCAL_HEADER_LIBRARIES := libdrm_headers
+ ifeq ($(CONFIG_VAAPI),yes)
+-LOCAL_HEADER_LIBRARIES := libva_headers
++LOCAL_HEADER_LIBRARIES += libva_headers
+ LOCAL_SHARED_LIBRARIES += libva
+ endif
+ # TODO: Remove when flag is added by AOSP (maybe Android 15+?)
+diff --git a/codec2/C2FFMPEGDrmFrame.cpp b/codec2/C2FFMPEGDrmFrame.cpp
+new file mode 100644
+index 0000000..3de6739
+--- /dev/null
++++ b/codec2/C2FFMPEGDrmFrame.cpp
+@@ -0,0 +1,226 @@
++/*
++ * Copyright 2026 Marathon OS
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#define LOG_TAG "C2FFMPEGDrmFrame"
++
++#include "C2FFMPEGDrmFrame.h"
++
++#include <cerrno>
++#include <drm_fourcc.h>
++#include <linux/dma-buf.h>
++#include <log/log.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++
++#include <libyuv/convert.h>
++#include <libyuv/convert_argb.h>
++#include <libyuv/planar_functions.h>
++
++extern "C" {
++#include <libavutil/hwcontext_drm.h>
++}
++
++#ifndef DRM_FORMAT_MOD_MTK_16L_32S_TILE
++#define DRM_FORMAT_MOD_MTK_16L_32S_TILE ((0x0bULL << 56) | 0x1)
++#endif
++
++namespace android {
++
++namespace {
++
++struct Plane {
++    const uint8_t* data;
++    int pitch;
++};
++
++using CopyFn = int (*)(const Plane& y, const Plane& uv, const YuvPlanes& dst, int w, int h);
++
++int copyNv12(const Plane& y, const Plane& uv, const YuvPlanes& dst, int w, int h) {
++    if (dst.uvStep == 1)
++        return libyuv::NV12ToI420(y.data, y.pitch, uv.data, uv.pitch, dst.y, dst.yStride,
++                                  dst.u, dst.uvStride, dst.v, dst.uvStride, w, h);
++    if (dst.v == dst.u + 1)
++        return libyuv::NV12Copy(y.data, y.pitch, uv.data, uv.pitch, dst.y, dst.yStride,
++                                dst.u, dst.uvStride, w, h);
++    return libyuv::NV21ToNV12(y.data, y.pitch, uv.data, uv.pitch, dst.y, dst.yStride,
++                              dst.v, dst.uvStride, w, h);
++}
++
++// MediaTek's MM21: 16x32 luma tiles, 16x16 tiles of interleaved chroma
++int copyMm21(const Plane& y, const Plane& uv, const YuvPlanes& dst, int w, int h) {
++    if (dst.uvStep == 1)
++        return libyuv::MM21ToI420(y.data, y.pitch, uv.data, uv.pitch, dst.y, dst.yStride,
++                                  dst.u, dst.uvStride, dst.v, dst.uvStride, w, h);
++    if (dst.v == dst.u + 1)
++        return libyuv::MM21ToNV12(y.data, y.pitch, uv.data, uv.pitch, dst.y, dst.yStride,
++                                  dst.u, dst.uvStride, w, h);
++    return -ENOTSUP;
++}
++
++struct Format {
++    uint32_t drmFormat;
++    uint64_t modifier;
++    int lumaTileHeight;     // rows the luma plane is padded to
++    int chromaTileHeight;
++    CopyFn copy;
++};
++
++const Format kFormats[] = {
++    { DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR, 1, 1, copyNv12 },
++    { DRM_FORMAT_NV12, DRM_FORMAT_MOD_MTK_16L_32S_TILE, 32, 16, copyMm21 },
++};
++
++const Format* findFormat(uint32_t drmFormat, uint64_t modifier) {
++    for (const Format& f : kFormats) {
++        if (f.drmFormat == drmFormat && f.modifier == modifier)
++            return &f;
++    }
++    return nullptr;
++}
++
++int alignUp(int v, int a) {
++    return (v + a - 1) / a * a;
++}
++
++// The matrix a frame's colour space and range call for; untagged HD is BT.709
++const libyuv::YuvConstants* rgbMatrix(const AVFrame* frame) {
++    const bool full = frame->color_range == AVCOL_RANGE_JPEG;
++    switch (frame->colorspace) {
++    case AVCOL_SPC_BT709:
++        return full ? &libyuv::kYvuF709Constants : &libyuv::kYvuH709Constants;
++    case AVCOL_SPC_BT2020_NCL:
++    case AVCOL_SPC_BT2020_CL:
++        return full ? &libyuv::kYvuV2020Constants : &libyuv::kYvu2020Constants;
++    case AVCOL_SPC_BT470BG:
++    case AVCOL_SPC_SMPTE170M:
++        return full ? &libyuv::kYvuJPEGConstants : &libyuv::kYvuI601Constants;
++    default:
++        if (frame->height >= 720)
++            return full ? &libyuv::kYvuF709Constants : &libyuv::kYvuH709Constants;
++        return full ? &libyuv::kYvuJPEGConstants : &libyuv::kYvuI601Constants;
++    }
++}
++
++}  // namespace
++
++C2FFMPEGDrmFrame::~C2FFMPEGDrmFrame() {
++    reset();
++}
++
++bool C2FFMPEGDrmFrame::supported(uint32_t drmFormat, uint64_t modifier) {
++    return findFormat(drmFormat, modifier) != nullptr;
++}
++
++void C2FFMPEGDrmFrame::reset() {
++    for (auto& [fd, m] : mMappings)
++        munmap(m.data, m.size);
++    mMappings.clear();
++}
++
++const uint8_t* C2FFMPEGDrmFrame::map(int fd, size_t size) {
++    struct stat st;
++
++    if (fstat(fd, &st))
++        return nullptr;
++    // An fd number comes back for a new buffer once the decoder reallocates
++    auto it = mMappings.find(fd);
++    if (it != mMappings.end()) {
++        if (it->second.inode == st.st_ino && it->second.size == size)
++            return it->second.data;
++        munmap(it->second.data, it->second.size);
++        mMappings.erase(it);
++    }
++    void* data = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
++    if (data == MAP_FAILED) {
++        ALOGE("mmap of dmabuf %d (%zu bytes) failed: %d", fd, size, errno);
++        return nullptr;
++    }
++    mMappings[fd] = { static_cast<uint64_t>(st.st_ino), size, static_cast<uint8_t*>(data) };
++    return static_cast<uint8_t*>(data);
++}
++
++int C2FFMPEGDrmFrame::copy(const AVFrame* frame, const YuvPlanes& dst) {
++    const auto* desc = reinterpret_cast<const AVDRMFrameDescriptor*>(frame->data[0]);
++
++    if (frame->format != AV_PIX_FMT_DRM_PRIME || !desc || desc->nb_layers != 1 ||
++        desc->layers[0].nb_planes != 2)
++        return -EINVAL;
++
++    const AVDRMLayerDescriptor& layer = desc->layers[0];
++    const AVDRMObjectDescriptor& obj0 = desc->objects[layer.planes[0].object_index];
++    const Format* fmt = findFormat(layer.format, obj0.format_modifier);
++    if (!fmt) {
++        ALOGE("no copy for DRM format %#x modifier %#llx", layer.format,
++              (unsigned long long)obj0.format_modifier);
++        return -ENOTSUP;
++    }
++
++    const int w = frame->width, h = frame->height;
++    if (w != mWidth || h != mHeight) {
++        reset();
++        mWidth = w;
++        mHeight = h;
++    }
++    const int rows[2] = { alignUp(h, fmt->lumaTileHeight),
++                          alignUp((h + 1) / 2, fmt->chromaTileHeight) };
++    Plane planes[2];
++    int fds[2], nfds = 0;
++
++    for (int i = 0; i < 2; i++) {
++        const AVDRMPlaneDescriptor& p = layer.planes[i];
++        const AVDRMObjectDescriptor& obj = desc->objects[p.object_index];
++
++        if (p.object_index >= desc->nb_objects || p.pitch < w ||
++            p.offset + (size_t)p.pitch * rows[i] > obj.size)
++            return -EINVAL;
++        const uint8_t* base = map(obj.fd, obj.size);
++        if (!base)
++            return -ENOMEM;
++        planes[i] = { base + p.offset, (int)p.pitch };
++        if (!nfds || fds[0] != obj.fd)
++            fds[nfds++] = obj.fd;
++    }
++
++    struct dma_buf_sync sync = { DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
++    for (int i = 0; i < nfds; i++)
++        ioctl(fds[i], DMA_BUF_IOCTL_SYNC, &sync);
++    int ret = fmt->copy(planes[0], planes[1], dst, w, h);
++    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++    for (int i = 0; i < nfds; i++)
++        ioctl(fds[i], DMA_BUF_IOCTL_SYNC, &sync);
++    return ret ? -EIO : 0;
++}
++
++}  // namespace android
++
++namespace android {
++
++int C2FFMPEGDrmFrame::copyRgbx(const AVFrame* frame, uint8_t* dst, int stride) {
++    const int w = frame->width, h = frame->height, uvStride = (w + 1) & ~1;
++    mNv12.resize((size_t)w * h + (size_t)uvStride * ((h + 1) / 2));
++    YuvPlanes nv12 = { mNv12.data(), mNv12.data() + (size_t)w * h, mNv12.data() + (size_t)w * h + 1,
++                       w, uvStride, 2 };
++
++    int ret = copy(frame, nv12);
++    if (ret)
++        return ret;
++    // libyuv's ARGB is B, G, R, A in memory: NV12 to R, G, B, A swaps the chroma
++    return libyuv::NV21ToARGBMatrix(nv12.y, nv12.yStride, nv12.u, nv12.uvStride, dst, stride,
++                                    rgbMatrix(frame), w, h) ? -EIO : 0;
++}
++
++}  // namespace android
+diff --git a/codec2/C2FFMPEGDrmFrame.h b/codec2/C2FFMPEGDrmFrame.h
+new file mode 100644
+index 0000000..1b17c59
+--- /dev/null
++++ b/codec2/C2FFMPEGDrmFrame.h
+@@ -0,0 +1,76 @@
++/*
++ * Copyright 2026 Marathon OS
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <unordered_map>
++#include <vector>
++
++extern "C" {
++#include <libavutil/frame.h>
++}
++
++namespace android {
++
++// A YUV 4:2:0 destination: planar (uvStep 1) or semi-planar (uvStep 2).
++struct YuvPlanes {
++    uint8_t* y;
++    uint8_t* u;
++    uint8_t* v;
++    int yStride;
++    int uvStride;
++    int uvStep;
++};
++
++// Copies the DRM PRIME frames hardware decoders hand out into graphic
++// buffers, untiling them by their DRM format and modifier.
++class C2FFMPEGDrmFrame {
++public:
++    ~C2FFMPEGDrmFrame();
++
++    // Whether frames of this DRM format and modifier can be copied.
++    static bool supported(uint32_t drmFormat, uint64_t modifier);
++
++    // Copies the visible width x height of a DRM PRIME frame into dst.
++    // Returns 0, or a negative errno.
++    int copy(const AVFrame* frame, const YuvPlanes& dst);
++
++    // The same into RGBX (R, G, B, X bytes), in the frame's color space.
++    int copyRgbx(const AVFrame* frame, uint8_t* dst, int stride);
++
++    // Drops the cached mappings, as the decoder's buffers go away.
++    void reset();
++
++private:
++    struct Mapping {
++        uint64_t inode;
++        size_t size;
++        uint8_t* data;
++    };
++
++    const uint8_t* map(int fd, size_t size);
++
++    // The decoder hands out the same buffers again and again: map each once,
++    // until it reallocates them for a new frame size
++    std::unordered_map<int, Mapping> mMappings;
++    std::vector<uint8_t> mNv12;     // an untiled frame, on its way to RGB
++    int mWidth = 0;
++    int mHeight = 0;
++};
++
++}  // namespace android
+diff --git a/codec2/C2FFMPEGVideoDecodeComponent.cpp b/codec2/C2FFMPEGVideoDecodeComponent.cpp
+index e2d12e5..b8cce65 100644
+--- a/codec2/C2FFMPEGVideoDecodeComponent.cpp
++++ b/codec2/C2FFMPEGVideoDecodeComponent.cpp
+@@ -156,6 +156,19 @@ c2_status_t C2FFMPEGVideoDecodeComponent::initDecoder() {
+     return C2_OK;
+ }
+ 
++// A V4L2 decoder's frames stay in its buffers: we copy them out ourselves
++static enum AVPixelFormat getFormatDrmPrime(AVCodecContext* ctx, const enum AVPixelFormat* fmts) {
++    for (const enum AVPixelFormat* f = fmts; *f != AV_PIX_FMT_NONE; f++) {
++        if (*f == AV_PIX_FMT_DRM_PRIME)
++            return *f;
++    }
++    return avcodec_default_get_format(ctx, fmts);
++}
++
++static bool isV4L2Decoder(const AVCodec* codec) {
++    return codec && codec->wrapper_name && !strcmp(codec->wrapper_name, "v4l2m2m");
++}
++
+ c2_status_t C2FFMPEGVideoDecodeComponent::openDecoder() {
+     if (mCodecAlreadyOpened) {
+         return C2_OK;
+@@ -233,10 +246,24 @@ c2_status_t C2FFMPEGVideoDecodeComponent::openDecoder() {
+     }
+ #endif
+ 
++    // Off until the copy out of the decoder is proven on a device (#50)
++    if (isV4L2Decoder(mCtx->codec) && base::GetBoolProperty("ro.deckard.hwdecode.tiled", false)) {
++        mCtx->get_format = getFormatDrmPrime;
++    }
++
+     ALOGD("openDecoder: opening ffmpeg decoder(%s): threads = %d, hw = %s",
+-          avcodec_get_name(mCtx->codec_id), mCtx->thread_count, mCtx->hw_device_ctx ? "yes" : "no");
++          mCtx->codec->name, mCtx->thread_count,
++          mCtx->hw_device_ctx || isV4L2Decoder(mCtx->codec) ? "yes" : "no");
+ 
+     int err = avcodec_open2(mCtx, mCtx->codec, NULL);
++    if (err < 0 && isV4L2Decoder(mCtx->codec)) {
++        // The decoder can be busy or refuse the stream: decode in software
++        ALOGW("openDecoder: %s failed (%s), decoding in software",
++              mCtx->codec->name, av_err2str(err));
++        mCtx->get_format = avcodec_default_get_format;
++        mCtx->codec = avcodec_find_decoder(mCtx->codec_id);
++        err = mCtx->codec ? avcodec_open2(mCtx, mCtx->codec, NULL) : AVERROR_DECODER_NOT_FOUND;
++    }
+     if (err < 0) {
+         ALOGE("openDecoder: ffmpeg video decoder failed to initialize. (%s)", av_err2str(err));
+         return C2_NO_INIT;
+@@ -278,6 +305,7 @@ void C2FFMPEGVideoDecodeComponent::deInitDecoder() {
+         }
+ #endif
+         ffmpeg_hwaccel_deinit(mCtx);
++        mDrmFrame.reset();
+         avcodec_free_context(&mCtx);
+         mCodecAlreadyOpened = false;
+     }
+@@ -791,7 +819,8 @@ c2_status_t C2FFMPEGVideoDecodeComponent::receiveFrame(bool* hasPicture) {
+             // - if use HW deinterlace: deinterlace => download
+             // - else if use SW deinterlace: download => deinterlace
+             // - else: download
+-            if (mDeinterlaceMode != DEINTERLACE_MODE_NONE && mDeinterlaceIndicator > 0) {
++            if (mDeinterlaceMode != DEINTERLACE_MODE_NONE && mDeinterlaceIndicator > 0
++                    && mFrame->format != AV_PIX_FMT_DRM_PRIME) {
+                 bool canDeinterlaceInHW =
+ #if CONFIG_VAAPI
+                     mFrame->format == AV_PIX_FMT_VAAPI ||
+@@ -853,6 +882,11 @@ c2_status_t C2FFMPEGVideoDecodeComponent::downloadFrame(bool forceSw) {
+         return C2_OK;
+     }
+ 
++    // Copied straight from the decoder's buffer in getOutputBufferDrm()
++    if (mFrame->format == AV_PIX_FMT_DRM_PRIME) {
++        return C2_OK;
++    }
++
+ #if CONFIG_VAAPI
+     if (!forceSw
+             && mFrame->format == AV_PIX_FMT_VAAPI
+@@ -871,12 +905,61 @@ c2_status_t C2FFMPEGVideoDecodeComponent::downloadFrame(bool forceSw) {
+     return C2_OK;
+ }
+ 
++std::shared_ptr<C2Buffer> C2FFMPEGVideoDecodeComponent::getOutputBufferDrm(const std::shared_ptr<C2BlockPool>& pool) {
++    std::shared_ptr<C2GraphicBlock> block;
++    c2_status_t err;
++
++    err = pool->fetchGraphicBlock(ALIGN(mFrame->width, 16), ALIGN(mFrame->height, 2), mUtils->getPixelFormat(false),
++                                  { C2MemoryUsage::CPU_READ, C2MemoryUsage::CPU_WRITE }, &block);
++    if (err != C2_OK) {
++        ALOGE("getOutputBufferDrm: failed to fetch graphic block %d x %d (%#x) err = %d",
++              mFrame->width, mFrame->height, mUtils->getPixelFormat(false), err);
++        return NULL;
++    }
++
++    C2GraphicView wView = block->map().get();
++    if (wView.error() != C2_OK) {
++        ALOGE("getOutputBufferDrm: graphic view map failed err = %d", wView.error());
++        return NULL;
++    }
++
++    const C2PlanarLayout& layout = wView.layout();
++    int ret;
++    if (layout.type == C2PlanarLayout::TYPE_YUV) {
++        const C2PlaneInfo& u = layout.planes[C2PlanarLayout::PLANE_U];
++        YuvPlanes dst = {
++            .y = wView.data()[C2PlanarLayout::PLANE_Y],
++            .u = wView.data()[C2PlanarLayout::PLANE_U],
++            .v = wView.data()[C2PlanarLayout::PLANE_V],
++            .yStride = layout.planes[C2PlanarLayout::PLANE_Y].rowInc,
++            .uvStride = u.rowInc,
++            .uvStep = u.colInc,
++        };
++        ret = mDrmFrame.copy(mFrame, dst);
++    } else if (mUtils->getPixelFormat(false) == HAL_PIXEL_FORMAT_RGBX_8888) {
++        ret = mDrmFrame.copyRgbx(mFrame, wView.data()[C2PlanarLayout::PLANE_R],
++                                 layout.planes[C2PlanarLayout::PLANE_R].rowInc);
++    } else {
++        ALOGE("getOutputBufferDrm: no copy into pixel format %#x", mUtils->getPixelFormat(false));
++        return NULL;
++    }
++    if (ret < 0) {
++        ALOGE("getOutputBufferDrm: cannot copy the decoder's frame: %d", ret);
++        return NULL;
++    }
++
++    return createGraphicBuffer(std::move(block), C2Rect(mFrame->width, mFrame->height));
++}
++
+ std::shared_ptr<C2Buffer> C2FFMPEGVideoDecodeComponent::getOutputBuffer(const std::shared_ptr<C2BlockPool>& pool) {
+ #if CONFIG_VAAPI
+     if (mFrame->format == AV_PIX_FMT_VAAPI) {
+         return getOutputBufferVAAPI();
+     }
+ #endif
++    if (mFrame->format == AV_PIX_FMT_DRM_PRIME) {
++        return getOutputBufferDrm(pool);
++    }
+ 
+     std::shared_ptr<C2GraphicBlock> block;
+     c2_status_t err;
+diff --git a/codec2/C2FFMPEGVideoDecodeComponent.h b/codec2/C2FFMPEGVideoDecodeComponent.h
+index ce38b9b..fade2ee 100644
+--- a/codec2/C2FFMPEGVideoDecodeComponent.h
++++ b/codec2/C2FFMPEGVideoDecodeComponent.h
+@@ -23,6 +23,7 @@
+ #include <utility>
+ #include <SimpleC2Component.h>
+ #include "C2FFMPEGCommon.h"
++#include "C2FFMPEGDrmFrame.h"
+ #include "C2FFMPEGVideoDecodeInterface.h"
+ #include "C2FFMPEGVideoUtils.h"
+ #if CONFIG_VAAPI
+@@ -70,6 +71,7 @@ private:
+     c2_status_t receiveFrame(bool* hasPicture);
+     c2_status_t deinterlaceFrame(bool* hasPicture);
+     std::shared_ptr<C2Buffer> getOutputBuffer(const std::shared_ptr<C2BlockPool> &pool);
++    std::shared_ptr<C2Buffer> getOutputBufferDrm(const std::shared_ptr<C2BlockPool> &pool);
+     c2_status_t outputFrame(
+         const std::unique_ptr<C2Work> &work,
+         const std::shared_ptr<C2BlockPool> &pool);
+@@ -118,6 +120,7 @@ private:
+     int mDeinterlaceIndicator;
+     std::deque<PendingWork> mPendingWorkQueue;
+     std::unique_ptr<C2FFMPEGVideoUtils> mUtils;
++    C2FFMPEGDrmFrame mDrmFrame;
+ 
+ #if CONFIG_VAAPI
+     struct SurfaceDescriptor {
+diff --git a/codec2/tests/drm_frame_test.cpp b/codec2/tests/drm_frame_test.cpp
+new file mode 100644
+index 0000000..5286293
+--- /dev/null
++++ b/codec2/tests/drm_frame_test.cpp
+@@ -0,0 +1,193 @@
++// Host test for C2FFMPEGDrmFrame: tiles known NV12 images the way the
++// decoders do and checks the copies against them.
++#include "../C2FFMPEGDrmFrame.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <drm_fourcc.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#include <vector>
++
++extern "C" {
++#include <libavutil/hwcontext_drm.h>
++}
++
++using android::C2FFMPEGDrmFrame;
++using android::YuvPlanes;
++
++static int failures;
++#define CHECK(c, ...) do { if (!(c)) { failures++; fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
++
++static int align(int v, int a) { return (v + a - 1) / a * a; }
++
++// A test image: w x h luma, interleaved chroma at half size
++struct Image {
++    int w, h;
++    std::vector<uint8_t> y, uv;
++    Image(int w_, int h_) : w(w_), h(h_), y(w_ * h_), uv(w_ * ((h_ + 1) / 2)) {
++        for (int i = 0; i < (int)y.size(); i++) y[i] = (uint8_t)(i * 7 + i / w_);
++        for (int i = 0; i < (int)uv.size(); i++) uv[i] = (uint8_t)(i * 13 + 5);
++    }
++};
++
++// Write a plane as tiles of tw x th bytes, rows padded to the tile height
++static void tile(const uint8_t* src, int w, int rows, uint8_t* dst, int pitch, int th) {
++    const int tw = 16;
++    for (int r = 0; r < rows; r++)
++        for (int c = 0; c < w; c++) {
++            int tr = r / th, tc = c / tw;
++            dst[tr * pitch * th + tc * tw * th + (r % th) * tw + c % tw] = src[r * w + c];
++        }
++}
++
++static int memfd(size_t size) {
++    int fd = memfd_create("frame", 0);
++    if (fd < 0 || ftruncate(fd, size)) abort();
++    return fd;
++}
++
++// Builds a DRM PRIME frame of the image in one object (luma then chroma)
++static AVFrame* makeFrame(const Image& img, uint64_t modifier, int* fdOut, AVDRMFrameDescriptor* d) {
++    const bool tiled = modifier != DRM_FORMAT_MOD_LINEAR;
++    const int pitch = align(img.w, 16) + (tiled ? 0 : 64);
++    const int yRows = tiled ? align(img.h, 32) : img.h;
++    const int cRows = tiled ? align((img.h + 1) / 2, 16) : (img.h + 1) / 2;
++    const size_t ySize = (size_t)pitch * yRows, size = ySize + (size_t)pitch * cRows;
++    int fd = memfd(size);
++    uint8_t* p = (uint8_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    memset(p, 0xee, size);
++    if (tiled) {
++        tile(img.y.data(), img.w, img.h, p, pitch, 32);
++        tile(img.uv.data(), img.w, (img.h + 1) / 2, p + ySize, pitch, 16);
++    } else {
++        for (int r = 0; r < img.h; r++) memcpy(p + r * pitch, &img.y[r * img.w], img.w);
++        for (int r = 0; r < (img.h + 1) / 2; r++) memcpy(p + ySize + r * pitch, &img.uv[r * img.w], img.w);
++    }
++    munmap(p, size);
++
++    memset(d, 0, sizeof(*d));
++    d->nb_objects = 1;
++    d->objects[0] = { fd, size, modifier };
++    d->nb_layers = 1;
++    d->layers[0].format = DRM_FORMAT_NV12;
++    d->layers[0].nb_planes = 2;
++    d->layers[0].planes[0] = { 0, 0, pitch };
++    d->layers[0].planes[1] = { 0, (ptrdiff_t)ySize, pitch };
++    AVFrame* f = av_frame_alloc();
++    f->format = AV_PIX_FMT_DRM_PRIME;
++    f->width = img.w;
++    f->height = img.h;
++    f->data[0] = (uint8_t*)d;
++    *fdOut = fd;
++    return f;
++}
++
++// Copies into planar (I420/YV12) or semi-planar (NV12/NV21) and compares
++static void check(C2FFMPEGDrmFrame& conv, const Image& img, uint64_t modifier, const char* layout) {
++    AVDRMFrameDescriptor d;
++    int fd;
++    AVFrame* f = makeFrame(img, modifier, &fd, &d);
++    const int cw = (img.w + 1) / 2, ch = (img.h + 1) / 2, ys = align(img.w, 32), cs = align(cw, 16);
++    std::vector<uint8_t> out(ys * img.h + 2 * ys * ch + 64, 0);
++    YuvPlanes dst{};
++    dst.y = out.data();
++    dst.yStride = ys;
++    uint8_t* c = out.data() + ys * img.h;
++    if (!strcmp(layout, "yv12")) { dst.v = c; dst.u = c + cs * ch; dst.uvStride = cs; dst.uvStep = 1; }
++    else if (!strcmp(layout, "nv12")) { dst.u = c; dst.v = c + 1; dst.uvStride = ys; dst.uvStep = 2; }
++    else { dst.v = c; dst.u = c + 1; dst.uvStride = ys; dst.uvStep = 2; }
++
++    int ret = conv.copy(f, dst);
++    CHECK(ret == 0, "%dx%d %s %s: copy returned %d", img.w, img.h,
++          modifier == DRM_FORMAT_MOD_LINEAR ? "linear" : "mm21", layout, ret);
++    if (!ret) {
++        int bad = 0;
++        for (int r = 0; r < img.h && !bad; r++)
++            for (int x = 0; x < img.w; x++)
++                if (dst.y[r * ys + x] != img.y[r * img.w + x]) { bad = 1; CHECK(0, "%dx%d %s Y differs at %d,%d", img.w, img.h, layout, x, r); break; }
++        for (int r = 0; r < ch && !bad; r++)
++            for (int x = 0; x < cw; x++) {
++                uint8_t u = dst.u[r * dst.uvStride + x * dst.uvStep], v = dst.v[r * dst.uvStride + x * dst.uvStep];
++                if (u != img.uv[r * img.w + 2 * x] || v != img.uv[r * img.w + 2 * x + 1]) {
++                    bad = 1; CHECK(0, "%dx%d %s UV differs at %d,%d", img.w, img.h, layout, x, r); break;
++                }
++            }
++    }
++    av_frame_free(&f);
++    close(fd);
++}
++
++int main() {
++    C2FFMPEGDrmFrame conv;
++    const int sizes[][2] = { { 640, 480 }, { 1920, 1080 }, { 854, 480 }, { 720, 406 }, { 64, 64 } };
++    for (auto& s : sizes) {
++        Image img(s[0], s[1]);
++        for (const char* l : { "yv12", "nv12", "nv21" }) {
++            check(conv, img, DRM_FORMAT_MOD_LINEAR, l);
++            if (strcmp(l, "nv21"))
++                check(conv, img, DRM_FORMAT_MOD_MTK_16L_32S_TILE, l);
++        }
++        conv.reset();
++    }
++
++    // RGBX of a tiled frame equals RGBX of the same frame untiled
++    for (auto& s : sizes) {
++        Image img(s[0], s[1]);
++        std::vector<uint8_t> rgb[2];
++        int i = 0;
++        for (uint64_t mod : { DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_MTK_16L_32S_TILE }) {
++            AVDRMFrameDescriptor d;
++            int fd;
++            AVFrame* f = makeFrame(img, mod, &fd, &d);
++            f->colorspace = AVCOL_SPC_BT709;
++            rgb[i].assign((size_t)img.w * 4 * img.h, 0);
++            CHECK(conv.copyRgbx(f, rgb[i].data(), img.w * 4) == 0, "%dx%d rgbx", img.w, img.h);
++            av_frame_free(&f);
++            close(fd);
++            i++;
++        }
++        CHECK(rgb[0] == rgb[1], "%dx%d tiled RGBX differs from linear", s[0], s[1]);
++        CHECK(rgb[0][3] == 0xff, "alpha not opaque");
++    }
++
++    // Known formats, and one nobody decodes into
++    CHECK(C2FFMPEGDrmFrame::supported(DRM_FORMAT_NV12, DRM_FORMAT_MOD_MTK_16L_32S_TILE), "MM21");
++    CHECK(!C2FFMPEGDrmFrame::supported(DRM_FORMAT_NV12, DRM_FORMAT_MOD_VIVANTE_TILED), "vivante");
++
++    // A frame whose planes overrun the buffer is refused, not read
++    {
++        Image img(640, 480);
++        AVDRMFrameDescriptor d;
++        int fd;
++        AVFrame* f = makeFrame(img, DRM_FORMAT_MOD_MTK_16L_32S_TILE, &fd, &d);
++        d.objects[0].size /= 2;
++        std::vector<uint8_t> out(640 * 480 * 2);
++        YuvPlanes dst{ out.data(), out.data() + 640 * 480, out.data() + 640 * 480 + 1, 640, 640, 2 };
++        CHECK(conv.copy(f, dst) == -EINVAL, "overrun accepted");
++        av_frame_free(&f);
++        close(fd);
++    }
++
++    // An fd number reused for another buffer is mapped afresh
++    {
++        Image a(640, 480), b(320, 240);
++        b.y.assign(b.y.size(), 0x42);
++        AVDRMFrameDescriptor d;
++        int fd;
++        AVFrame* f = makeFrame(a, DRM_FORMAT_MOD_LINEAR, &fd, &d);
++        std::vector<uint8_t> out(640 * 480 * 2);
++        YuvPlanes dst{ out.data(), out.data() + 640 * 480, out.data() + 640 * 480 + 1, 640, 640, 2 };
++        CHECK(conv.copy(f, dst) == 0, "first buffer");
++        av_frame_free(&f);
++        close(fd);
++        f = makeFrame(b, DRM_FORMAT_MOD_LINEAR, &fd, &d);
++        CHECK(conv.copy(f, dst) == 0 && out[0] == 0x42, "reused fd read the old mapping");
++        av_frame_free(&f);
++        close(fd);
++    }
++
++    printf(failures ? "%d failures\n" : "all passed\n", failures);
++    return failures != 0;
++}
+diff --git a/codec2/tests/run.sh b/codec2/tests/run.sh
+new file mode 100755
+index 0000000..0d60b51
+--- /dev/null
++++ b/codec2/tests/run.sh
+@@ -0,0 +1,12 @@
++#!/bin/sh
++# Host test of the DRM frame copies. FFMPEG_SRC/FFMPEG_BUILD: an FFmpeg
++# tree and its build; LIBYUV_INC/LIBYUV_LIB: libyuv's headers and library.
++set -e
++cd "$(dirname "$0")"
++T=$(mktemp -d)
++mkdir -p "$T/log" && echo '#define ALOGE(...) ((void)0)' > "$T/log/log.h"
++${CXX:-c++} -std=c++20 -O1 -g -fsanitize=address,undefined -I"$T" -I"$FFMPEG_SRC" -I"$FFMPEG_BUILD" \
++    -I"$LIBYUV_INC" $(pkg-config --cflags libdrm) -o "$T/drm_frame_test" \
++    drm_frame_test.cpp ../C2FFMPEGDrmFrame.cpp "$FFMPEG_BUILD/libavutil/libavutil.so" "$LIBYUV_LIB"
++LD_LIBRARY_PATH="$FFMPEG_BUILD/libavutil" "$T/drm_frame_test"
++rm -rf "$T"
+-- 
+2.55.0
+

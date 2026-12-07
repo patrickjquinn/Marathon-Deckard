@@ -1,0 +1,266 @@
+From 2617b97877ac5e6ecf0808198dd1ca57cc48dd89 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 11:04:10 +0000
+Subject: [PATCH 09/10] avcodec/v4l2m2m: hand out tiled frame formats as DRM
+ PRIME frames
+
+Some stateful decoders write only a tiled layout: MediaTek's write
+16x32 luma and 16x16 chroma tiles (MM21, in two planes, or MT21S, in
+one). No software pixel format describes them, so the decoder could not
+open on such a device at all.
+
+When the client takes DRM PRIME frames and the device offers no format
+with a software pixel format, use a tiled one we know: the frames carry
+NV12 with the layout's DRM format modifier, for the client to detile or
+to scan out. A device that offers a linear format still gets it.
+---
+ libavcodec/v4l2_buffers.c |  7 +++--
+ libavcodec/v4l2_context.c | 63 ++++++++++++++++++++++-----------------
+ libavcodec/v4l2_context.h |  3 ++
+ libavcodec/v4l2_fmt.c     | 26 ++++++++++++++++
+ libavcodec/v4l2_fmt.h     | 13 ++++++++
+ libavcodec/v4l2_m2m_dec.c |  6 ++++
+ 6 files changed, 89 insertions(+), 29 deletions(-)
+
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index 7285705..060a2a7 100644
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -35,6 +35,7 @@
+ #include "v4l2_context.h"
+ #include "v4l2_buffers.h"
+ #include "v4l2_m2m.h"
++#include "v4l2_fmt.h"
+ 
+ #define USEC_PER_SEC 1000000
+ static AVRational v4l2_timebase = { 1, USEC_PER_SEC };
+@@ -310,6 +311,8 @@ static void v4l2_free_buffer(void *opaque, uint8_t *data)
+ 
+ static int v4l2_buffer_export_drm(V4L2Buffer* avbuf)
+ {
++    const V4L2TiledFormat *tiled = avbuf->context->tiled;
++    uint64_t modifier = tiled ? tiled->drm_modifier : DRM_FORMAT_MOD_LINEAR;
+     struct v4l2_exportbuffer expbuf;
+     int i, ret;
+ 
+@@ -328,12 +331,12 @@ static int v4l2_buffer_export_drm(V4L2Buffer* avbuf)
+             /* drm frame */
+             avbuf->drm_frame.objects[i].size = avbuf->buf.m.planes[i].length;
+             avbuf->drm_frame.objects[i].fd = expbuf.fd;
+-            avbuf->drm_frame.objects[i].format_modifier = DRM_FORMAT_MOD_LINEAR;
++            avbuf->drm_frame.objects[i].format_modifier = modifier;
+         } else {
+             /* drm frame */
+             avbuf->drm_frame.objects[0].size = avbuf->buf.length;
+             avbuf->drm_frame.objects[0].fd = expbuf.fd;
+-            avbuf->drm_frame.objects[0].format_modifier = DRM_FORMAT_MOD_LINEAR;
++            avbuf->drm_frame.objects[0].format_modifier = modifier;
+         }
+     }
+ 
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index 1f1fd6d..2f0d35e 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -496,13 +496,10 @@ unmap:
+     return ret;
+ }
+ 
+-static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfmt)
++static int v4l2_try_v4l2_format(V4L2Context* ctx, uint32_t v4l2_fmt)
+ {
+     struct v4l2_format *fmt = &ctx->format;
+-    uint32_t v4l2_fmt;
+-    int ret;
+ 
+-    v4l2_fmt = ff_v4l2_format_avfmt_to_v4l2(pixfmt);
+     if (!v4l2_fmt)
+         return AVERROR(EINVAL);
+ 
+@@ -513,52 +510,64 @@ static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfm
+ 
+     fmt->type = ctx->type;
+ 
+-    ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_TRY_FMT, fmt);
+-    if (ret)
++    if (ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_TRY_FMT, fmt))
+         return AVERROR(EINVAL);
+ 
+     return 0;
+ }
+ 
++static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfmt)
++{
++    return v4l2_try_v4l2_format(ctx, ff_v4l2_format_avfmt_to_v4l2(pixfmt));
++}
++
+ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
+ {
+     V4L2m2mContext* s = ctx_to_m2mctx(ctx);
+     V4L2m2mPriv *priv = s->avctx->priv_data;
+     enum AVPixelFormat pixfmt = ctx->av_pix_fmt;
++    const V4L2TiledFormat *tiled;
+     struct v4l2_fmtdesc fdesc;
+     int ret;
+ 
+-    memset(&fdesc, 0, sizeof(fdesc));
+-    fdesc.type = ctx->type;
+-
+-    if (pixfmt != AV_PIX_FMT_NONE) {
++    if (pixfmt != AV_PIX_FMT_NONE && !ctx->tiled) {
+         ret = v4l2_try_raw_format(ctx, pixfmt);
+         if (!ret)
+             return 0;
+     }
+ 
+-    for (;;) {
+-        ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_ENUM_FMT, &fdesc);
+-        if (ret)
+-            return AVERROR(EINVAL);
++    /* A software pixel format first; a tiled one only for DRM PRIME frames */
++    for (int pass = 0; pass < (s->output_drm ? 2 : 1); pass++) {
++        memset(&fdesc, 0, sizeof(fdesc));
++        fdesc.type = ctx->type;
++
++        for (;; fdesc.index++) {
++            ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_ENUM_FMT, &fdesc);
++            if (ret)
++                break;
+ 
+-        if (priv->pix_fmt != AV_PIX_FMT_NONE) {
+-            if (fdesc.pixelformat != ff_v4l2_format_avfmt_to_v4l2(priv->pix_fmt)) {
+-                fdesc.index++;
++            if (priv->pix_fmt != AV_PIX_FMT_NONE &&
++                fdesc.pixelformat != ff_v4l2_format_avfmt_to_v4l2(priv->pix_fmt))
+                 continue;
++
++            if (!pass) {
++                tiled = NULL;
++                pixfmt = ff_v4l2_format_v4l2_to_avfmt(fdesc.pixelformat, AV_CODEC_ID_RAWVIDEO);
++                ret = v4l2_try_raw_format(ctx, pixfmt);
++            } else {
++                tiled = ff_v4l2_format_tiled(fdesc.pixelformat);
++                if (!tiled)
++                    continue;
++                pixfmt = tiled->sw_format;
++                ret = v4l2_try_v4l2_format(ctx, tiled->v4l2_fmt);
+             }
+-        }
++            if (ret)
++                continue;
+ 
+-        pixfmt = ff_v4l2_format_v4l2_to_avfmt(fdesc.pixelformat, AV_CODEC_ID_RAWVIDEO);
+-        ret = v4l2_try_raw_format(ctx, pixfmt);
+-        if (ret){
+-            fdesc.index++;
+-            continue;
++            ctx->tiled = tiled;
++            *p = pixfmt;
++            return 0;
+         }
+-
+-        *p = pixfmt;
+-
+-        return 0;
+     }
+ 
+     return AVERROR(EINVAL);
+diff --git a/libavcodec/v4l2_context.h b/libavcodec/v4l2_context.h
+index 02fbb6e..7a64944 100644
+--- a/libavcodec/v4l2_context.h
++++ b/libavcodec/v4l2_context.h
+@@ -95,6 +95,9 @@ typedef struct V4L2Context {
+ 
+     AVBufferRef *frames_ref;
+ 
++    /* the frame format when it is tiled, else NULL */
++    const struct V4L2TiledFormat *tiled;
++
+ } V4L2Context;
+ 
+ /**
+diff --git a/libavcodec/v4l2_fmt.c b/libavcodec/v4l2_fmt.c
+index 6df47e3..0032c87 100644
+--- a/libavcodec/v4l2_fmt.c
++++ b/libavcodec/v4l2_fmt.c
+@@ -23,8 +23,19 @@
+ 
+ #include <linux/videodev2.h>
+ #include <search.h>
++#include <drm_fourcc.h>
+ #include "v4l2_fmt.h"
+ 
++#ifndef V4L2_PIX_FMT_MM21
++#define V4L2_PIX_FMT_MM21 v4l2_fourcc('M', 'M', '2', '1')
++#endif
++#ifndef V4L2_PIX_FMT_MT21S
++#define V4L2_PIX_FMT_MT21S v4l2_fourcc('M', '2', '1', 'S')
++#endif
++#ifndef DRM_FORMAT_MOD_MTK_16L_32S_TILE
++#define DRM_FORMAT_MOD_MTK_16L_32S_TILE ((0x0bULL << 56) | 0x1)
++#endif
++
+ #define V4L2_FMT(x) V4L2_PIX_FMT_##x
+ #define AV_CODEC(x) AV_CODEC_ID_##x
+ #define AV_FMT(x)   AV_PIX_FMT_##x
+@@ -139,3 +150,18 @@ enum AVPixelFormat ff_v4l2_format_v4l2_to_avfmt(uint32_t v4l2_fmt, enum AVCodecI
+     }
+     return AV_PIX_FMT_NONE;
+ }
++
++static const V4L2TiledFormat tiled_map[] = {
++    /* MediaTek: 16x32 luma and 16x16 chroma tiles, in two planes or one */
++    { V4L2_PIX_FMT_MM21,  AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_MTK_16L_32S_TILE },
++    { V4L2_PIX_FMT_MT21S, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_MTK_16L_32S_TILE },
++};
++
++const V4L2TiledFormat *ff_v4l2_format_tiled(uint32_t v4l2_fmt)
++{
++    for (int i = 0; i < FF_ARRAY_ELEMS(tiled_map); i++) {
++        if (tiled_map[i].v4l2_fmt == v4l2_fmt)
++            return &tiled_map[i];
++    }
++    return NULL;
++}
+diff --git a/libavcodec/v4l2_fmt.h b/libavcodec/v4l2_fmt.h
+index 577e03a..5136436 100644
+--- a/libavcodec/v4l2_fmt.h
++++ b/libavcodec/v4l2_fmt.h
+@@ -32,4 +32,17 @@ enum AVPixelFormat ff_v4l2_format_v4l2_to_avfmt(uint32_t v4l2_fmt, enum AVCodecI
+ uint32_t ff_v4l2_format_avcodec_to_v4l2(enum AVCodecID avcodec);
+ uint32_t ff_v4l2_format_avfmt_to_v4l2(enum AVPixelFormat avfmt);
+ 
++/**
++ * A frame format with no software pixel format: a tiled layout of one,
++ * which a decoder can hand out only as DRM PRIME frames.
++ */
++typedef struct V4L2TiledFormat {
++    uint32_t v4l2_fmt;
++    enum AVPixelFormat sw_format;  /* the untiled layout */
++    uint32_t drm_format;
++    uint64_t drm_modifier;
++} V4L2TiledFormat;
++
++const V4L2TiledFormat *ff_v4l2_format_tiled(uint32_t v4l2_fmt);
++
+ #endif /* AVCODEC_V4L2_FMT_H*/
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index 5f992f0..16f8b5d 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -71,6 +71,12 @@ static int v4l2_try_start(AVCodecContext *avctx)
+ 
+     /* 2.1 update the AVCodecContext */
+     avctx->pix_fmt = ff_v4l2_format_v4l2_to_avfmt(capture->format.fmt.pix_mp.pixelformat, AV_CODEC_ID_RAWVIDEO);
++    capture->tiled = NULL;
++    if (avctx->pix_fmt == AV_PIX_FMT_NONE && s->output_drm) {
++        capture->tiled = ff_v4l2_format_tiled(capture->format.fmt.pix_mp.pixelformat);
++        if (capture->tiled)
++            avctx->pix_fmt = capture->tiled->sw_format;
++    }
+     capture->av_pix_fmt = avctx->pix_fmt;
+ 
+     /* 3. set the crop parameters */
+-- 
+2.55.0
+

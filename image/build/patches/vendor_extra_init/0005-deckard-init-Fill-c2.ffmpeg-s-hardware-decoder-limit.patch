@@ -1,0 +1,163 @@
+From 96d9cac00e6d6b68d2506f7540b4471b9be814ee Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 13:32:08 +0000
+Subject: [PATCH] deckard-init: Fill c2.ffmpeg's hardware decoder limits when
+ the tiled path is on
+
+With ro.deckard.hwdecode.tiled=1, c2.ffmpeg sends video to a decoder
+that writes MediaTek's tiled frames, and Android should hear the truth
+about it: write media_codecs_ffmpeg_v4l2.xml and bind it over c2.ffmpeg's
+empty one. It marks the c2.ffmpeg decoders no decoder here backs as
+software codecs, and includes the decoder's measured sizes and rates,
+media_codecs_ffmpeg_v4l2_<card>.xml, when the image has one for its V4L2
+card. Off, nothing changes.
+---
+ deckard-init/hwcodecs-v4l2.cpp |  5 ++-
+ deckard-init/hwcodecs.cpp      | 66 ++++++++++++++++++++++++++++++++++
+ deckard-init/hwcodecs.h        |  6 ++++
+ deckard-init/main.cpp          |  5 ++-
+ 4 files changed, 80 insertions(+), 2 deletions(-)
+
+diff --git a/deckard-init/hwcodecs-v4l2.cpp b/deckard-init/hwcodecs-v4l2.cpp
+index 5def414..97ad6c0 100644
+--- a/deckard-init/hwcodecs-v4l2.cpp
++++ b/deckard-init/hwcodecs-v4l2.cpp
+@@ -145,8 +145,11 @@ void HWCodecs::getHWCodecListV4L2() {
+             // A fresh instance for each format: S_FMT sets the instance up
+             if ((fd = open(entry.path().c_str(), O_RDWR | O_CLOEXEC)) == -1)
+                 continue;
+-            if (decodesToUsableFormat(fd, outType, capType, f, device))
++            if (decodesToUsableFormat(fd, outType, capType, f, device)) {
+                 availHWCodecs.emplace_back(f);
++                if (decoderCard.empty())
++                    decoderCard = reinterpret_cast<const char *>(cap.card);
++            }
+             close(fd);
+         }
+     }
+diff --git a/deckard-init/hwcodecs.cpp b/deckard-init/hwcodecs.cpp
+index ea99351..be987df 100644
+--- a/deckard-init/hwcodecs.cpp
++++ b/deckard-init/hwcodecs.cpp
+@@ -4,10 +4,17 @@
+  * SPDX-License-Identifier: GPL-3.0-or-later
+  */
+ 
++#include <cctype>
++#include <algorithm>
++#include <filesystem>
++#include <format>
++#include <fstream>
+ #include <string>
++#include <sys/mount.h>
+ 
+ #include "log.h"
+ #include "hwcodecs.h"
++#include "utils.h"
+ 
+ HWCodecs::HWCodecs([[maybe_unused]] const std::string &renderNode) {
+ #ifdef USE_VAAPI
+@@ -31,3 +38,62 @@ std::string HWCodecs::getAvailHWCodecs() {
+     Log::info("");
+     return result;
+ }
++
++namespace {
++
++struct C2Decoder {
++    const char *name;
++    const char *mediaType;
++    uint32_t fourCC;    // as in ro.deckard.hwcodecs
++};
++
++// c2.ffmpeg's video decoders that a V4L2 decoder can do (C2FFMPEGVideoUtils)
++constexpr C2Decoder kC2Decoders[] = {
++    { "c2.ffmpeg.h263.decoder",  "video/3gpp",            V4L2_PIX_FMT_H263 },
++    { "c2.ffmpeg.h264.decoder",  "video/avc",             V4L2_PIX_FMT_H264 },
++    { "c2.ffmpeg.hevc.decoder",  "video/hevc",            V4L2_PIX_FMT_HEVC },
++    { "c2.ffmpeg.mpeg2.decoder", "video/mpeg2",           V4L2_PIX_FMT_MPEG2 },
++    { "c2.ffmpeg.mpeg4.decoder", "video/mp4v-es",         V4L2_PIX_FMT_MPEG4 },
++    { "c2.ffmpeg.vp8.decoder",   "video/x-vnd.on2.vp8",   V4L2_PIX_FMT_VP8 },
++    { "c2.ffmpeg.vp9.decoder",   "video/x-vnd.on2.vp9",   V4L2_PIX_FMT_VP9 },
++};
++
++constexpr char kCapabilitiesDir[] = "/dev/deckard-media";
++
++}  // namespace
++
++void HWCodecs::bindCapabilities() const {
++    std::string xml = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<Included>\n";
++
++    // The decoder's measured sizes and rates, when the image has them:
++    // "MT6858 video decoder" -> media_codecs_ffmpeg_v4l2_mt6858_video_decoder.xml
++    if (!decoderCard.empty()) {
++        std::string data = "media_codecs_ffmpeg_v4l2_";
++        for (char c : decoderCard)
++            data += std::isalnum(static_cast<unsigned char>(c)) ? std::tolower(c) : '_';
++        data += ".xml";
++        if (std::filesystem::exists("/vendor/etc/" + data)) {
++            xml += "    <Include href=\"" + data + "\" />\n";
++            Log::info("Capabilities of {} from {}", decoderCard, data);
++        } else {
++            Log::info("No measured capabilities for {} ({})", decoderCard, data);
++        }
++    }
++
++    // What no decoder here does, c2.ffmpeg does in software: say so
++    xml += "    <Decoders>\n";
++    for (const auto &d : kC2Decoders) {
++        if (std::find(availHWCodecs.begin(), availHWCodecs.end(), d.fourCC) != availHWCodecs.end())
++            continue;
++        xml += std::format("        <MediaCodec name=\"{}\" type=\"{}\" update=\"true\">\n"
++                           "            <Attribute name=\"software-codec\" />\n"
++                           "        </MediaCodec>\n", d.name, d.mediaType);
++    }
++    xml += "    </Decoders>\n</Included>\n";
++
++    const std::string path = std::string(kCapabilitiesDir) + "/media_codecs_ffmpeg_v4l2.xml";
++    std::error_code ec;
++    std::filesystem::create_directories(kCapabilitiesDir, ec);
++    std::ofstream(path) << xml;
++    Utils::createBindMount(path, "/vendor/etc/media_codecs_ffmpeg_v4l2.xml", MS_RDONLY);
++}
+diff --git a/deckard-init/hwcodecs.h b/deckard-init/hwcodecs.h
+index c8faac3..24271c4 100644
+--- a/deckard-init/hwcodecs.h
++++ b/deckard-init/hwcodecs.h
+@@ -21,6 +21,8 @@
+ class HWCodecs {
+     private:
+         std::vector<uint32_t> availHWCodecs;
++        // The decoder the codecs are on, as its V4L2 card names it
++        std::string decoderCard;
+ 
+         inline std::string convertFourCCToString(uint32_t fourCC) {
+             return std::string(reinterpret_cast<const char *>(&fourCC), 4);
+@@ -35,4 +37,8 @@ class HWCodecs {
+     public:
+         HWCodecs([[maybe_unused]] const std::string &renderNode);
+         std::string getAvailHWCodecs();
++        // Fills c2.ffmpeg's empty media_codecs_ffmpeg_v4l2.xml: the decoder's
++        // measured limits, if the image has them, and which codecs c2.ffmpeg
++        // decodes in software
++        void bindCapabilities() const;
+ };
+diff --git a/deckard-init/main.cpp b/deckard-init/main.cpp
+index 98afcf7..c414bfd 100644
+--- a/deckard-init/main.cpp
++++ b/deckard-init/main.cpp
+@@ -117,7 +117,10 @@ int main(int argc, char **argv) {
+             settings.updateSetting("debug.ffmpeg-codec2.pixel_format", "YUV_420");
+         }
+ 
+-        settings.updateSetting("ro.deckard.hwcodecs", HWCodecs(renderNode).getAvailHWCodecs());
++        HWCodecs hwCodecs(renderNode);
++        settings.updateSetting("ro.deckard.hwcodecs", hwCodecs.getAvailHWCodecs());
++        if (android::base::GetBoolProperty("ro.deckard.hwdecode.tiled", false))
++            hwCodecs.bindCapabilities();
+     }
+ 
+     // Set dalvik props based on memory size
+-- 
+2.55.0
+

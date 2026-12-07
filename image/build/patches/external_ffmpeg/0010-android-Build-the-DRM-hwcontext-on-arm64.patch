@@ -1,0 +1,95 @@
+From 230e241dc5baed42529c971fc559d027805215af Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 11:19:53 +0000
+Subject: [PATCH 10/10] android: Build the DRM hwcontext on arm64
+
+The V4L2 decoders hand their frames out as DRM PRIME frames, which need
+libavutil's DRM hwcontext. Enable libdrm in the arm64 configuration and
+link it, as the x86 builds already do for VA-API.
+---
+ android/config-armv8-a.mak       | 2 +-
+ android/include/config-armv8-a.h | 2 +-
+ libavcodec/Android.mk            | 8 ++++++++
+ libavutil/Android.mk             | 8 ++++++++
+ 4 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/android/config-armv8-a.mak b/android/config-armv8-a.mak
+index e42f764..891c87a 100644
+--- a/android/config-armv8-a.mak
++++ b/android/config-armv8-a.mak
+@@ -620,7 +620,7 @@ CONFIG_CUDA_LLVM=yes
+ !CONFIG_D3D12VA=yes
+ !CONFIG_DXVA2=yes
+ !CONFIG_FFNVCODEC=yes
+-!CONFIG_LIBDRM=yes
++CONFIG_LIBDRM=yes
+ !CONFIG_NVDEC=yes
+ !CONFIG_NVENC=yes
+ !CONFIG_VAAPI=yes
+diff --git a/android/include/config-armv8-a.h b/android/include/config-armv8-a.h
+index eed6f91..3f46011 100644
+--- a/android/include/config-armv8-a.h
++++ b/android/include/config-armv8-a.h
+@@ -1892,7 +1892,7 @@
+ #define CONFIG_D3D12VA 0
+ #define CONFIG_DXVA2 0
+ #define CONFIG_FFNVCODEC 0
+-#define CONFIG_LIBDRM 0
++#define CONFIG_LIBDRM 1
+ #define CONFIG_NVDEC 0
+ #define CONFIG_NVENC 0
+ #define CONFIG_VAAPI 0
+diff --git a/libavcodec/Android.mk b/libavcodec/Android.mk
+index 7e24b35..3d169ec 100644
+--- a/libavcodec/Android.mk
++++ b/libavcodec/Android.mk
+@@ -36,6 +36,10 @@ ifneq ($(filter arm arm64,$(TARGET_ARCH)),)
+   LOCAL_SRC_FILES += neon/mpegvideo.c
+ endif
+ 
++ifeq ($(CONFIG_LIBDRM),yes)
++  LOCAL_HEADER_LIBRARIES += libdrm_headers
++endif
++
+ LOCAL_MULTILIB := $(FFMPEG_MULTILIB)
+ include $(BUILD_SHARED_LIBRARY)
+ 
+@@ -68,5 +72,9 @@ endif
+ # This file crashes SDCLANG at -O2 or -O3
+ $(intermediates)/vp9dsp_8bpp.o: PRIVATE_CFLAGS += $(if $(filter arm64,$(TARGET_ARCH)),-O1)
+ 
++ifeq ($(CONFIG_LIBDRM),yes)
++  LOCAL_HEADER_LIBRARIES += libdrm_headers
++endif
++
+ LOCAL_MULTILIB := $(FFMPEG_MULTILIB)
+ include $(BUILD_SHARED_LIBRARY)
+diff --git a/libavutil/Android.mk b/libavutil/Android.mk
+index b492e66..18fa53c 100644
+--- a/libavutil/Android.mk
++++ b/libavutil/Android.mk
+@@ -27,6 +27,10 @@ endif
+ 
+ LOCAL_C_INCLUDES += bionic/libc/include
+ 
++ifeq ($(CONFIG_LIBDRM),yes)
++LOCAL_SHARED_LIBRARIES += libdrm
++endif
++
+ LOCAL_MULTILIB := $(FFMPEG_MULTILIB)
+ 
+ include $(BUILD_SHARED_LIBRARY)
+@@ -50,6 +54,10 @@ endif
+ 
+ LOCAL_C_INCLUDES += bionic/libc/include
+ 
++ifeq ($(CONFIG_LIBDRM),yes)
++LOCAL_SHARED_LIBRARIES += libdrm
++endif
++
+ LOCAL_MULTILIB := $(FFMPEG_MULTILIB)
+ 
+ include $(BUILD_SHARED_LIBRARY)
+-- 
+2.55.0
+
