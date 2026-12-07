@@ -148,12 +148,20 @@ impl Lxc {
         }
         let devices = crate::devices::write(&self.root.join(&self.name), self.userns)?;
         let include = format!("lxc.include={}", devices.display());
+        let cmdline = self.root.join(&self.name).join("android-cmdline");
+        crate::properties::write_android_cmdline(&cmdline)?;
+        let cmdline = format!(
+            "lxc.mount.entry={} proc/cmdline none bind,ro 0 0",
+            cmdline.display()
+        );
         // Also over configs written before these changed (config_3).
         let uts = "lxc.uts.name=localhost";
         let hwaddr = "lxc.net.0.hwaddr=02:16:3e:f9:d3:03";
         command::run(self.command(
             "lxc-start",
-            &["-d", "-s", &include, "-s", uts, "-s", hwaddr, "--", "/init"],
+            &[
+                "-d", "-s", &include, "-s", uts, "-s", hwaddr, "-s", &cmdline, "--", "/init",
+            ],
         ))?;
         self.wait_for(State::Running, Duration::from_secs(10))
     }

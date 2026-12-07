@@ -145,6 +145,36 @@ fn display_name(prefix: &str) -> String {
     }
 }
 
+/// The kernel command line Android reads: the boot parameters an Android
+/// bootloader would pass, and nothing else of the host's (its root device,
+/// image paths and UUIDs stay out of Android). `androidboot.hardware`, the
+/// SoC, is what sets `ro.hardware`; no property file can.
+#[must_use]
+pub fn android_cmdline(host: &str, identity: Option<&Identity>) -> String {
+    let mut words: Vec<String> = host
+        .split_whitespace()
+        .filter(|word| word.starts_with("androidboot."))
+        .map(str::to_owned)
+        .collect();
+    if let Some((_, soc)) = identity.and_then(|identity| identity.soc.as_ref()) {
+        words.retain(|word| !word.starts_with("androidboot.hardware="));
+        words.push(format!("androidboot.hardware={soc}"));
+    }
+    let mut line = words.join(" ");
+    line.push('\n');
+    line
+}
+
+/// Writes [`android_cmdline`] for this host to `path`.
+///
+/// # Errors
+/// The host's command line can't be read or the file can't be written.
+pub fn write_android_cmdline(path: &Path) -> Result<()> {
+    let host = fs::read_to_string("/proc/cmdline")?;
+    let line = android_cmdline(&host, Identity::probe().as_ref());
+    Ok(files::replace(path, line.as_bytes(), 0o644)?)
+}
+
 fn value<'a>(fields: &'a HashMap<String, String>, key: &str) -> Result<&'a str> {
     let value = fields
         .get(key)
@@ -439,5 +469,24 @@ mod tests {
         fs::write(root.path().join("compatible"), b"linux,dummy-virt\0")?;
         assert!(Identity::from_device_tree(root.path()).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn android_sees_only_boot_parameters() {
+        let identity = Identity {
+            maker: "Jolla".into(),
+            device: "jp2601".into(),
+            model: None,
+            soc: Some(("MediaTek".into(), "mt6858".into())),
+        };
+        let host = "initrd=\\jp2601-boot\\initramfs pmos_root_uuid=a0195c72 console=tty0\n";
+        assert_eq!(
+            android_cmdline(host, Some(&identity)),
+            "androidboot.hardware=mt6858\n"
+        );
+        assert_eq!(
+            android_cmdline("quiet androidboot.serialno=1 root=/dev/sda", None),
+            "androidboot.serialno=1\n"
+        );
     }
 }
