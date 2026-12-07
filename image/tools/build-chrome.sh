@@ -31,7 +31,7 @@ for name in DeckardFrameworkRes DeckardPalette DeckardPermissionControllerRes De
     install -Dm644 "$build/$name/$name.apk" "$ov/product/overlay/$name/$name.apk"
 done
 # DeckardHome shares the system uid with DeckardSystem: platform key.
-FRAMEWORK_RES= PLATFORM_KEY=${PLATFORM_KEY:-$HOME/.marathon-secrets/deckard/aosp-test-keys/platform} \
+FRAMEWORK_RES= PLATFORM_KEY=${PLATFORM_KEY:-$HOME/.marathon-secrets/deckard/android-release-keys/platform} \
     "$image/tools/build-apk.sh" "$image/apps/DeckardHome" "$build/DeckardHome" >/dev/null
 install -Dm644 "$build/DeckardHome/DeckardHome.apk" "$ov/product/app/DeckardHome/DeckardHome.apk"
 find "$ov/product/overlay" "$ov/product/app/DeckardHome" -type f
