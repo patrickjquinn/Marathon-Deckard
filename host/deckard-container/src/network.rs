@@ -189,6 +189,12 @@ impl Network {
         let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
         let (bridge, pidfile) = (&self.bridge, self.pidfile());
         let user = dnsmasq_account(&passwd);
+        // The phone's address goes to whichever MAC Android has now: a lease
+        // kept on disk would hold it for a MAC Android no longer uses.
+        let leases = match uplink {
+            None => format!("--dhcp-leasefile=/var/lib/misc/dnsmasq.{bridge}.leases"),
+            Some(_) => "--leasefile-ro".to_owned(),
+        };
         let range = match uplink {
             None => "--dhcp-range=192.168.240.2,192.168.240.254".to_owned(),
             Some(uplink) => {
@@ -207,7 +213,7 @@ impl Network {
              --pid-file={} --user={user} --listen-address=192.168.240.1 \
              {range} --dhcp-lease-max=253 \
              --dhcp-no-override --except-interface=lo --interface={bridge} \
-             --dhcp-leasefile=/var/lib/misc/dnsmasq.{bridge}.leases --dhcp-authoritative",
+             {leases} --dhcp-authoritative",
             pidfile.display()
         ))
     }
@@ -435,15 +441,19 @@ mod tests {
             "--shared-network=deckard0,192.168.68.71",
             "--dhcp-range=192.168.68.71,192.168.68.71,255.255.252.0,infinite",
             "--dhcp-option=option:router,192.168.68.1",
+            "--leasefile-ro",
         ] {
             assert!(args.iter().any(|a| a == arg), "{arg} missing");
         }
+        assert!(!args.iter().any(|a| a.starts_with("--dhcp-leasefile=")));
+        let nat = network.dnsmasq(None).args;
         assert!(
-            network
-                .dnsmasq(None)
-                .args
-                .iter()
+            nat.iter()
                 .any(|a| a.starts_with("--dhcp-range=192.168.240.2,"))
+        );
+        assert!(
+            nat.iter()
+                .any(|a| a == "--dhcp-leasefile=/var/lib/misc/dnsmasq.deckard0.leases")
         );
         let elsewhere = Uplink {
             gateway: Ipv4Addr::new(10, 0, 0, 1),
