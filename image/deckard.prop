@@ -39,3 +39,6 @@ ro.build.description=lineage_deckard_arm64_only-userdebug 16 BP4A.251205.006 eng
 # an empty board are what emulators report.
 ro.hardware=deckard
 ro.product.board=deckard
+# Perfetto's daemons run, as on phones, so a trace needs no setup; they
+# sleep until a trace starts.
+persist.traced.enable=1
