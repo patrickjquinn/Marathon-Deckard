@@ -23,6 +23,89 @@ const SESSION_KEYS: &[&str] = &[
     prop!("stub_sensors_hal"),
     "ro.sf.lcd_density",
 ];
+/// The image's fingerprint, with `{brand}` and `{device}` for the phone's.
+const FINGERPRINT_TEMPLATE: &str = prop!("build.fingerprint");
+const FINGERPRINTS: &[&str] = &[
+    "ro.build.fingerprint",
+    "ro.system.build.fingerprint",
+    "ro.system_ext.build.fingerprint",
+    "ro.vendor.build.fingerprint",
+    "ro.odm.build.fingerprint",
+];
+
+/// The maker, board and SoC from the device tree's first and last
+/// `compatible` entries, such as `jolla,jp2601` and `mediatek,mt6858`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub maker: String,
+    pub device: String,
+    pub soc_maker: String,
+    pub soc: String,
+}
+
+impl Identity {
+    /// # Errors
+    /// None: a missing or unusual device tree gives `None`.
+    #[must_use]
+    pub fn from_device_tree(root: &Path) -> Option<Self> {
+        let compatible = fs::read(root.join("compatible")).ok()?;
+        let entries: Vec<&[u8]> = compatible
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        let pair = |entry: &&[u8]| {
+            let text = std::str::from_utf8(entry).ok()?;
+            let (maker, part) = text.split_once(',')?;
+            let plain = |value: &str| {
+                !value.is_empty()
+                    && value.len() <= 64
+                    && value.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+            };
+            (plain(maker) && plain(part)).then(|| (maker.to_owned(), part.to_owned()))
+        };
+        let (maker, device) = pair(entries.first()?)?;
+        let (soc_maker, soc) = pair(entries.last()?)?;
+        (entries.len() > 1).then_some(Self {
+            maker,
+            device,
+            soc_maker,
+            soc,
+        })
+    }
+
+    fn properties(&self) -> Vec<(&'static str, String)> {
+        let maker = display_name(&self.maker);
+        vec![
+            ("ro.product.deckard.brand", maker.clone()),
+            ("ro.product.deckard.manufacturer", maker),
+            ("ro.product.deckard.device", self.device.clone()),
+            ("ro.product.board", self.device.clone()),
+            ("ro.build.product", self.device.clone()),
+            ("ro.board.platform", self.soc.clone()),
+            ("ro.soc.manufacturer", display_name(&self.soc_maker)),
+            ("ro.soc.model", self.soc.to_ascii_uppercase()),
+        ]
+    }
+}
+
+/// A device-tree vendor prefix as the maker writes its name.
+fn display_name(prefix: &str) -> String {
+    match prefix {
+        "brcm" => "Broadcom".into(),
+        "mediatek" => "MediaTek".into(),
+        "pine64" => "PINE64".into(),
+        "qcom" => "Qualcomm".into(),
+        "raspberrypi" => "Raspberry Pi".into(),
+        _ => {
+            let mut chars = prefix.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_ascii_uppercase().to_string() + chars.as_str()
+            })
+        }
+    }
+}
 
 fn value<'a>(fields: &'a HashMap<String, String>, key: &str) -> Result<&'a str> {
     let value = fields
@@ -42,6 +125,7 @@ pub fn render(
     base: &str,
     fields: &HashMap<String, String>,
     sensors_available: bool,
+    identity: Option<&Identity>,
 ) -> Result<String> {
     let base_ok = !base.is_empty() && base.len() as u64 <= MAX_BASE_BYTES && !base.contains('\0');
     crate::ensure(base_ok, "invalid base property file")?;
@@ -67,12 +151,46 @@ pub fn render(
     crate::ensure(density <= 1000, "LCD density is out of range")?;
 
     let mut result = String::new();
+    let mut template = None;
+    let mut keys = Vec::new();
     for line in base.lines() {
         crate::ensure(!line.contains('\r'), "invalid base property line")?;
-        let key = line.split_once('=').map_or(line, |(key, _)| key);
-        if !SESSION_KEYS.contains(&key) || (key == "ro.sf.lcd_density" && density == 0) {
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        if key == FINGERPRINT_TEMPLATE {
+            template = Some(value);
+        }
+        keys.push(key);
+        let session = SESSION_KEYS.contains(&key) && (key != "ro.sf.lcd_density" || density != 0);
+        if key != FINGERPRINT_TEMPLATE && !session {
             result.push_str(line);
             result.push('\n');
+        }
+    }
+    let identity_properties = identity.map(Identity::properties).unwrap_or_default();
+    for (key, value) in &identity_properties {
+        if !keys.contains(key) {
+            let _ = writeln!(result, "{key}={value}");
+        }
+    }
+    if let Some(template) = template {
+        let named = |key: &str| {
+            let base = base
+                .lines()
+                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='));
+            let found = identity_properties.iter().find(|(name, _)| *name == key);
+            base.map(str::to_owned)
+                .or_else(|| found.map(|(_, value)| value.clone()))
+        };
+        let brand = named("ro.product.deckard.brand").unwrap_or_else(|| "deckard".into());
+        let device = named("ro.product.deckard.device").unwrap_or_else(|| "deckard".into());
+        let brand = brand.replace(' ', "");
+        let fingerprint = template
+            .replace("{brand}", &brand)
+            .replace("{device}", &device);
+        if !fingerprint.contains(['{', '}', ' ']) {
+            for key in FINGERPRINTS.iter().filter(|key| !keys.contains(key)) {
+                let _ = writeln!(result, "{key}={fingerprint}");
+            }
         }
     }
     for (key, entry) in [
@@ -119,7 +237,8 @@ pub fn write(work: &Path, fields: &HashMap<String, String>, uid: u32) -> Result<
     )?;
     let base = fs::read_to_string(&base_path)?;
     let sensors = Path::new("/usr/bin/waydroid-sensord").exists();
-    let properties = render(&base, fields, sensors)?;
+    let identity = Identity::from_device_tree(Path::new("/proc/device-tree"));
+    let properties = render(&base, fields, sensors, identity.as_ref())?;
     let untrusted = "untrusted Android work directory";
     let directory = owned(work, untrusted)?;
     crate::ensure(
@@ -150,6 +269,7 @@ mod tests {
             "ro.hardware.egl=mesa\nro.sf.lcd_density=200\n",
             &fields,
             false,
+            None,
         )?;
         assert!(result.contains("ro.hardware.egl=mesa\n"));
         assert!(result.contains("deckard.host_data_path=/home/user/data\n"));
@@ -168,7 +288,7 @@ mod tests {
             ("background_start".into(), "true".into()),
             ("lcd_density".into(), "254".into()),
         ]);
-        assert!(render("ro.adb.secure=1\n", &fields, false).is_err());
+        assert!(render("ro.adb.secure=1\n", &fields, false, None).is_err());
     }
 
     #[test]
@@ -181,8 +301,53 @@ mod tests {
             ("background_start".into(), "true".into()),
             ("lcd_density".into(), "0".into()),
         ]);
-        let result = render("ro.sf.lcd_density=254\n", &fields, false)?;
+        let result = render("ro.sf.lcd_density=254\n", &fields, false, None)?;
         assert_eq!(result.matches("ro.sf.lcd_density=254").count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn names_the_phone_from_its_device_tree() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join("compatible"),
+            b"jolla,jp2601\0mediatek,mt6858\0",
+        )?;
+        let identity = Identity::from_device_tree(root.path()).ok_or("no identity")?;
+        let fields = HashMap::from([
+            ("user_id".into(), "1000".into()),
+            ("group_id".into(), "1000".into()),
+            ("user_name".into(), "user".into()),
+            ("deckard_data".into(), "/home/user/data".into()),
+            ("background_start".into(), "true".into()),
+            ("lcd_density".into(), "0".into()),
+        ]);
+        let base = "deckard.build.fingerprint={brand}/lineage_x/{device}:16/BP4A/1:userdebug/test-keys\n\
+                    ro.product.deckard.model=Jolla Phone (JP2601)\n";
+        let result = render(base, &fields, true, Some(&identity))?;
+        for line in [
+            "ro.product.deckard.brand=Jolla\n",
+            "ro.product.deckard.manufacturer=Jolla\n",
+            "ro.product.deckard.device=jp2601\n",
+            "ro.product.board=jp2601\n",
+            "ro.board.platform=mt6858\n",
+            "ro.soc.manufacturer=MediaTek\n",
+            "ro.soc.model=MT6858\n",
+            "ro.build.fingerprint=Jolla/lineage_x/jp2601:16/BP4A/1:userdebug/test-keys\n",
+            "ro.vendor.build.fingerprint=Jolla/lineage_x/jp2601:16/BP4A/1:userdebug/test-keys\n",
+        ] {
+            assert!(result.contains(line), "{line:?} missing from {result}");
+        }
+        assert!(!result.contains("deckard.build.fingerprint="));
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_the_image_name_without_a_device_tree() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        assert!(Identity::from_device_tree(root.path()).is_none());
+        fs::write(root.path().join("compatible"), b"linux,dummy-virt\0")?;
+        assert!(Identity::from_device_tree(root.path()).is_none());
         Ok(())
     }
 }

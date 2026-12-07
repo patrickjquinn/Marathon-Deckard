@@ -42,7 +42,8 @@ fn audit_production() -> Result<()> {
     }
     let base = fs::read_to_string(work.join("deckard_base.prop"))?;
     let sensors = Path::new("/usr/bin/waydroid-sensord").exists();
-    if properties::render(&base, &fields, sensors)?
+    let identity = properties::Identity::from_device_tree(Path::new("/proc/device-tree"));
+    if properties::render(&base, &fields, sensors, identity.as_ref())?
         != fs::read_to_string(work.join("deckard.prop"))?
     {
         return Err("Android properties differ from the live config".into());
