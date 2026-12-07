@@ -400,6 +400,33 @@ mod tests {
         assert!(ime.shell(&signal("Key", &(app, "enter"))).is_none());
     }
 
+    /// Binding an editor never shows the keyboard, whatever panel is
+    /// replayed with it: only Android's own show does.
+    #[test]
+    fn fixture_start_never_shows_the_panel() {
+        let app = "deckard.org.example";
+        let mut ime = ImeState::default();
+        assert!(
+            ime.shell(&signal("PanelChanged", &(app, 586, 2119)))
+                .is_none()
+        );
+        let (call, replay) = ime.android(&message(json!({"t":"start","package":"org.example"})));
+        assert_eq!(call, Some(ShellCall::SetEditor(app.into(), 0, 0)));
+        assert_eq!(
+            replay,
+            Some(message(json!({"t":"panel","covered":586,"height":2119})))
+        );
+        let state = json!({"t":"state","text":"","cursor":0,"anchor":0});
+        assert!(!matches!(
+            call_of(&mut ime, state),
+            Some(ShellCall::ShowPanel(_))
+        ));
+        assert_eq!(
+            call_of(&mut ime, json!({"t":"show"})),
+            Some(ShellCall::ShowPanel(app.into()))
+        );
+    }
+
     #[test]
     fn private_bus_matches_shell_method_signatures() -> Result<(), Box<dyn std::error::Error>> {
         if std::env::var_os("DECKARD_BRIDGE_PRIVATE_BUS").is_none() {

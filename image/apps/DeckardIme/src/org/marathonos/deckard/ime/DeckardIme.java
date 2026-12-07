@@ -261,9 +261,9 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
             return;
         // A keyboard put away reports the app's height; a declined one none.
         shellDeclined = covered <= 0 && height <= 0;
-        if (px > 0 && !isInputViewShown())
-            requestShowSelf(0);
-        else if (px == 0 && isInputViewShown())
+        // Only Android shows its keyboard: a covered height can be a replay
+        // or a moment of a transition, and the app asked for nothing.
+        if (px == 0 && isInputViewShown())
             requestHideSelf(0);
     }
 
