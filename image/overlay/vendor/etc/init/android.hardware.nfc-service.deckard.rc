@@ -1,0 +1,8 @@
+on early-boot
+    chown nfc nfc /dev/nci0
+    chmod 0660 /dev/nci0
+
+service vendor.nfc_hal_service /vendor/bin/hw/android.hardware.nfc-service.deckard
+    class early_hal
+    user nfc
+    group nfc

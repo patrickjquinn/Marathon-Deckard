@@ -1,6 +1,6 @@
-From adfaeadaa04a348562a8c6a849318a82435e87aa Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patrickjquinn <patrick.jm.quinn@gmail.com>
-Date: Mon, 7 Dec 2026 11:13:37 +0000
+Date: Mon, 7 Dec 2026 11:19:24 +0000
 Subject: [PATCH] nfc: Android's NFC through the host kernel's NCI raw device
 
 An AIDL android.hardware.nfc HAL (V2) that hands NCI packets between
@@ -16,13 +16,13 @@ Opening the device waits up to 10 s while the host's own NFC (neard)
 still has the controller up; Marathon gives it up while Android runs.
 ---
  nfc/Android.bp                               |  18 ++
- nfc/Nfc.cpp                                  | 257 +++++++++++++++++++
- nfc/Nfc.h                                    |  71 +++++
+ nfc/Nfc.cpp                                  | 263 +++++++++++++++++++
+ nfc/Nfc.h                                    |  72 +++++
  nfc/Quirks.cpp                               |  54 ++++
  nfc/android.hardware.nfc-service.deckard.rc  |   8 +
  nfc/android.hardware.nfc-service.deckard.xml |   7 +
  nfc/service.cpp                              |  18 ++
- 7 files changed, 433 insertions(+)
+ 7 files changed, 440 insertions(+)
  create mode 100644 nfc/Android.bp
  create mode 100644 nfc/Nfc.cpp
  create mode 100644 nfc/Nfc.h
@@ -57,10 +57,10 @@ index 0000000..34d2d57
 +}
 diff --git a/nfc/Nfc.cpp b/nfc/Nfc.cpp
 new file mode 100644
-index 0000000..04f1f88
+index 0000000..92fd1b0
 --- /dev/null
 +++ b/nfc/Nfc.cpp
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,263 @@
 +#define LOG_TAG "android.hardware.nfc-service.deckard"
 +
 +#include "Nfc.h"
@@ -317,13 +317,19 @@ index 0000000..04f1f88
 +    return ndk::ScopedAStatus::ok();
 +}
 +
++// Only one NFC stack uses the controller: control is never shared.
++ndk::ScopedAStatus Nfc::controlGranted(NfcStatus* status) {
++    *status = NfcStatus::OK;
++    return ndk::ScopedAStatus::ok();
++}
++
 +}  // namespace aidl::android::hardware::nfc
 diff --git a/nfc/Nfc.h b/nfc/Nfc.h
 new file mode 100644
-index 0000000..5230ba4
+index 0000000..788a8db
 --- /dev/null
 +++ b/nfc/Nfc.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,72 @@
 +#pragma once
 +
 +#include <aidl/android/hardware/nfc/BnNfc.h>
@@ -354,6 +360,7 @@ index 0000000..5230ba4
 +    ndk::ScopedAStatus write(const std::vector<uint8_t>& data, int32_t* written) override;
 +    ndk::ScopedAStatus setEnableVerboseLogging(bool enable) override;
 +    ndk::ScopedAStatus isVerboseLoggingEnabled(bool* enabled) override;
++    ndk::ScopedAStatus controlGranted(NfcStatus* status) override;
 +
 +    // For Quirks.cpp: sends a packet the stack never sees and waits for the
 +    // first packet `match` accepts, also kept from the stack.
