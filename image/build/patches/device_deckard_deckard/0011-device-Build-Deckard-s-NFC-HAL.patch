@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 11:20:32 +0000
+Subject: [PATCH] device: Build Deckard's NFC HAL
+
+android.hardware.nfc-service.deckard (hardware/deckard/nfc) gives
+Android's NFC stack the host's controller through the kernel's NCI raw
+device. Android declares NFC only on hosts that have one, so the HAL
+idles elsewhere.
+---
+ device.mk | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/device.mk b/device.mk
+index 879ff53..82023d9 100644
+--- a/device.mk
++++ b/device.mk
+@@ -77,6 +77,10 @@ PRODUCT_COPY_FILES += \
+ PRODUCT_PACKAGES += \
+     android.hardware.camera.provider-V1-deckard-service
+ 
++# NFC: the host's controller through the kernel's NCI raw device (hardware/deckard/nfc)
++PRODUCT_PACKAGES += \
++    android.hardware.nfc-service.deckard
++
+ # The host schedules the disk with BFQ, which has io.bfq.weight, not io.weight
+ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json
+-- 
+2.55.0
+

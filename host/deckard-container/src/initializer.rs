@@ -122,7 +122,7 @@ pub fn host_devices() -> Result<BTreeSet<String>> {
             paths.insert(path.to_owned());
         }
     }
-    for (dir, prefix) in [("/dev", "video"), ("/dev/dma_heap", "")] {
+    for (dir, prefix) in [("/dev", "video"), ("/dev", "nci"), ("/dev/dma_heap", "")] {
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
@@ -265,7 +265,7 @@ pub fn node_entries(host: &Host, work: &Path) -> Vec<String> {
         match (line, optional) {
             ("@render", _) => entries.extend(host.render_node.as_deref().map(file)),
             ("@devices", _) => {
-                for prefix in ["/dev/video", "/dev/dma_heap/"] {
+                for prefix in ["/dev/video", "/dev/nci", "/dev/dma_heap/"] {
                     let under = devices.iter().filter(|path| path.starts_with(prefix));
                     entries.extend(under.map(|path| file(path)));
                 }
