@@ -145,6 +145,29 @@ fn display_name(prefix: &str) -> String {
     }
 }
 
+/// The kernel command line Android reads: the host's, plus the boot
+/// parameters an Android bootloader would add. `androidboot.hardware` (the
+/// SoC) is what sets `ro.hardware`; no property file can.
+#[must_use]
+pub fn android_cmdline(host: &str, identity: Option<&Identity>) -> String {
+    let mut line = host.trim().to_owned();
+    if let Some((_, soc)) = identity.and_then(|identity| identity.soc.as_ref()) {
+        let _ = write!(line, " androidboot.hardware={soc}");
+    }
+    line.push('\n');
+    line
+}
+
+/// Writes [`android_cmdline`] for this host to `path`.
+///
+/// # Errors
+/// The host's command line can't be read or the file can't be written.
+pub fn write_android_cmdline(path: &Path) -> Result<()> {
+    let host = fs::read_to_string("/proc/cmdline")?;
+    let line = android_cmdline(&host, Identity::probe().as_ref());
+    Ok(files::replace(path, line.as_bytes(), 0o644)?)
+}
+
 fn value<'a>(fields: &'a HashMap<String, String>, key: &str) -> Result<&'a str> {
     let value = fields
         .get(key)
@@ -439,5 +462,20 @@ mod tests {
         fs::write(root.path().join("compatible"), b"linux,dummy-virt\0")?;
         assert!(Identity::from_device_tree(root.path()).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn adds_the_soc_to_the_hosts_command_line() {
+        let identity = Identity {
+            maker: "Jolla".into(),
+            device: "jp2601".into(),
+            model: None,
+            soc: Some(("MediaTek".into(), "mt6858".into())),
+        };
+        assert_eq!(
+            android_cmdline("console=tty0 panic=30\n", Some(&identity)),
+            "console=tty0 panic=30 androidboot.hardware=mt6858\n"
+        );
+        assert_eq!(android_cmdline("quiet\n", None), "quiet\n");
     }
 }
