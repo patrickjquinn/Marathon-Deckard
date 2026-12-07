@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 11:26:27 +0000
+Subject: [PATCH] libselinux: Skip SELinux only while the kernel runs none
+
+Waydroid's "ignore selinux" made every context query return "HACKED" and
+every label write succeed, unconditionally. Keep that for kernels without
+SELinux, which is every Deckard phone today, and behave as upstream once
+a policy is loaded and selinuxfs is mounted, so Android's domains and labels
+are real under Marathon's combined policy.
+
+Change-Id: Ib02b00e84981a2876abbd71054122666da19e5c9
+---
+ libselinux/include/selinux/selinux.h | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/libselinux/include/selinux/selinux.h b/libselinux/include/selinux/selinux.h
+index 01e4a3f..a1d5111 100644
+--- a/libselinux/include/selinux/selinux.h
++++ b/libselinux/include/selinux/selinux.h
+@@ -5,8 +5,11 @@
+ #include <stdarg.h>
+ 
+ #define SE_HACK
+-#define se_hack() if (1) return
+-#define se_hack1(p) if (1) return p
++/* Deckard: skip SELinux only while the kernel runs none. With a policy loaded
++ * (and selinuxfs mounted), libselinux behaves as upstream's. */
++int is_selinux_enabled(void);
++#define se_hack() if (is_selinux_enabled() <= 0) return
++#define se_hack1(p) if (is_selinux_enabled() <= 0) return p
+ 
+ #ifdef __cplusplus
+ extern "C" {
+-- 
+2.55.0
+

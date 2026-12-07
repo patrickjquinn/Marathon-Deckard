@@ -9,6 +9,7 @@ T=$(readlink -f "$1"); P=$(readlink -f "$(dirname "$0")/../patches")
 declare -A MAP=(
   [device_deckard_deckard]=device/deckard/deckard
   [frameworks_base]=frameworks/base
+  [external_selinux]=external/selinux
   [frameworks_native]=frameworks/native
   [lineage-sdk]=lineage-sdk
   [frameworks_av]=frameworks/av

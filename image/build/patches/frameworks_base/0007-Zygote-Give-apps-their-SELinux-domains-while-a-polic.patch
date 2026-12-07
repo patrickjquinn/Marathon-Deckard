@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 11:27:24 +0000
+Subject: [PATCH] Zygote: Give apps their SELinux domains while a policy is
+ loaded
+
+Waydroid commented out selinux_android_setcontext, system_server's setcon
+and the seapp contexts. Run them again when the kernel has a policy loaded
+(Marathon's combined policy), so apps run as untrusted_app and friends;
+without one, nothing changes.
+
+Change-Id: I0fa7eb0b645e23bf0d31356c297e42a54cbafea7
+---
+ core/jni/com_android_internal_os_Zygote.cpp | 32 ++++++++++++---------
+ 1 file changed, 19 insertions(+), 13 deletions(-)
+
+diff --git a/core/jni/com_android_internal_os_Zygote.cpp b/core/jni/com_android_internal_os_Zygote.cpp
+index b11d2d4a9..8ffc354e5 100644
+--- a/core/jni/com_android_internal_os_Zygote.cpp
++++ b/core/jni/com_android_internal_os_Zygote.cpp
+@@ -127,6 +127,9 @@ static jmethodID gGetOrCreateSystemServerClassLoader;
+ static jmethodID gPrefetchStandaloneSystemServerJars;
+ 
+ static bool gIsSecurityEnforced = true;
++// Whether the kernel runs SELinux with a policy loaded (Marathon's combined
++// policy); without one, Deckard's Android runs as before, unlabeled.
++static bool gSelinuxEnabled = false;
+ 
+ /**
+  * True if the app process is running in its mount namespace.
+@@ -2149,13 +2152,15 @@ static void SpecializeCommon(JNIEnv* env, uid_t uid, gid_t gid, jintArray gids,
+     __android_log_close();
+     AStatsSocket_close();
+ 
+-    // Disabled for Deckard
+-    /*const char* se_info_ptr = se_info.has_value() ? se_info.value().c_str() : nullptr;
++    // Deckard: apps take their SELinux domains only while a policy is loaded.
++    if (gSelinuxEnabled) {
++        const char* se_info_ptr = se_info.has_value() ? se_info.value().c_str() : nullptr;
+ 
+-    if (selinux_android_setcontext(uid, is_system_server, se_info_ptr, nice_name_ptr) == -1) {
+-        fail_fn(CREATE_ERROR("selinux_android_setcontext(%d, %d, \"%s\", \"%s\") failed", uid,
+-                             is_system_server, se_info_ptr, nice_name_ptr));
+-    }*/
++        if (selinux_android_setcontext(uid, is_system_server, se_info_ptr, nice_name_ptr) == -1) {
++            fail_fn(CREATE_ERROR("selinux_android_setcontext(%d, %d, \"%s\", \"%s\") failed",
++                                 uid, is_system_server, se_info_ptr, nice_name_ptr));
++        }
++    }
+ 
+     // Make it easier to debug audit logs by setting the main thread's name to the
+     // nice name rather than "app_process".
+@@ -2176,11 +2181,10 @@ static void SpecializeCommon(JNIEnv* env, uid_t uid, gid_t gid, jintArray gids,
+         }
+ 
+         // TODO(b/117874058): Remove hardcoded label here.
+-        // Disabled for Deckard
+-        /*static const char* kSystemServerLabel = "u:r:system_server:s0";
+-        if (selinux_android_setcon(kSystemServerLabel) != 0) {
++        static const char* kSystemServerLabel = "u:r:system_server:s0";
++        if (gSelinuxEnabled && selinux_android_setcon(kSystemServerLabel) != 0) {
+             fail_fn(CREATE_ERROR("selinux_android_setcon(%s)", kSystemServerLabel));
+-        }*/
++        }
+     }
+ 
+     if (is_child_zygote) {
+@@ -2872,10 +2876,12 @@ static void com_android_internal_os_Zygote_nativeInitNativeState(JNIEnv* env, jc
+   // security_getenforce is not allowed on app process. Initialize and cache
+   // the value before zygote forks. Only a permissive SELinux turns seccomp
+   // off; without SELinux the filters stay on.
+-  gIsSecurityEnforced = is_selinux_enabled() <= 0 || security_getenforce() != 0;
++  gSelinuxEnabled = is_selinux_enabled() > 0;
++  gIsSecurityEnforced = !gSelinuxEnabled || security_getenforce() != 0;
+ 
+-  // Disabled for Deckard
+-  /*selinux_android_seapp_context_init();*/
++  if (gSelinuxEnabled) {
++    selinux_android_seapp_context_init();
++  }
+ 
+   /*
+    * Storage Initialization
+-- 
+2.55.0
+
