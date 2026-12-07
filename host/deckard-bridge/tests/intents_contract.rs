@@ -143,7 +143,10 @@ fn start(xfer: &Path, camera: &Path) -> (Connection, Intents, Sent) {
     });
     let intents = Intents::start(bus.clone(), send, xfer.into(), camera.into());
     intents.connected(7);
-    assert_eq!(sent.next(), map(json!({"t":"focus","pkg":"","switcher":""})));
+    assert_eq!(
+        sent.next(),
+        map(json!({"t":"focus","pkg":"","switcher":""}))
+    );
     assert_eq!(sent.next(), map(json!({"t":"rotation","rotation":0})));
     (bus, intents, sent)
 }
@@ -187,7 +190,10 @@ fn focus_follows_marathon() {
     );
     emit("browser");
     emit("notes");
-    assert_eq!(sent.next(), map(json!({"t":"focus","pkg":"","switcher":""})));
+    assert_eq!(
+        sent.next(),
+        map(json!({"t":"focus","pkg":"","switcher":""}))
+    );
     intents.foreground_changed("deckard.../x");
     assert!(sent.none_after(Duration::from_millis(100)));
     zbus::block_on(shell.release_name("org.marathonos.Shell")).unwrap();
