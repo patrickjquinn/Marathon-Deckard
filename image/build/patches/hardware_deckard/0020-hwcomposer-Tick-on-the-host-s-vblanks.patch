@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patrickjquinn <patrick.jm.quinn@gmail.com>
 Date: Mon, 7 Dec 2026 10:37:10 +0000
-Subject: [PATCH] hwcomposer: Tick on the host's vblanks at display priority
+Subject: [PATCH] hwcomposer: Tick on the host's vblanks
 
 The vsync thread slept a fixed period worked out from the output's
 refresh rate, rounded down to whole hertz (90 for the Jolla's 90.41 Hz
@@ -16,38 +16,16 @@ Tick on the host's grid instead: its last presented vblank plus whole
 periods of the refresh it reports with each presented event. Sleep to
 the vblank's absolute time and report that time, as a display does,
 never twice in one vblank.
-
-Binder does not carry SurfaceFlinger's SCHED_FIFO over on a mainline
-kernel, so prepare and set ran at nice 0 on whichever binder thread took
-the call, and touch reached Android from a nice -8 thread. Run those
-threads, and the vsync thread, at SurfaceFlinger's SCHED_FIFO 2.
 ---
- hwcomposer/hwcomposer.cpp  | 70 ++++++++++++++++++++++++++++----------
- hwcomposer/hwcomposer.h    |  5 +++
- hwcomposer/wayland-hwc.cpp |  3 +-
- 3 files changed, 59 insertions(+), 19 deletions(-)
+ hwcomposer/hwcomposer.cpp | 55 ++++++++++++++++++++++++++-------------
+ hwcomposer/hwcomposer.h   |  3 +++
+ 2 files changed, 40 insertions(+), 18 deletions(-)
 
 diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
-index d499b4f..482f95d 100644
+index d499b4f..59a6f9a 100644
 --- a/hwcomposer/hwcomposer.cpp
 +++ b/hwcomposer/hwcomposer.cpp
-@@ -27,6 +27,7 @@
- #include <stdlib.h>
- #include <sys/time.h>
- #include <sys/resource.h>
-+#include <sched.h>
- #include <unistd.h>
- #include <wayland-client.h>
- #include <sys/socket.h>
-@@ -370,6 +371,7 @@ static int hwc_prepare(hwc_composer_device_1_t* dev,
-                        size_t numDisplays, hwc_display_contents_1_t** displays) {
-     if (HWC_DISPLAY_PRIMARY >= numDisplays || !displays)
-         return 0;
-+    run_as_display_thread();
- 
-     auto *pdev = static_cast<deckard_hwc_composer_device_1 *>(dev);
- 
-@@ -411,13 +413,25 @@ static void nudge_stale_task_streams_mode(deckard_hwc_composer_device_1 *pdev) {
+@@ -411,13 +411,13 @@ static void nudge_stale_task_streams_mode(deckard_hwc_composer_device_1 *pdev) {
          request_frame(pdev->display);
  }
  
@@ -59,31 +37,15 @@ index d499b4f..482f95d 100644
 -    uint64_t now = (uint64_t)rt->tv_sec * 1e9 + rt->tv_nsec;
 -    uint64_t frames_since_last_vsync = (now - last_vsync_ns) / vsync_period_ns + 1;
 -    uint64_t next_vsync = last_vsync_ns + frames_since_last_vsync * vsync_period_ns;
+-
+-    return next_vsync - now;
 +    if (after < last_vsync_ns)
 +        return last_vsync_ns;
 +    return last_vsync_ns + ((after - last_vsync_ns) / period_ns + 1) * period_ns;
-+}
- 
--    return next_vsync - now;
-+/* Android's display threads run at SurfaceFlinger's priority, SCHED_FIFO 2;
-+ * binder does not carry it over from the caller on a mainline kernel. */
-+void run_as_display_thread()
-+{
-+    static thread_local bool done = false;
-+    if (std::exchange(done, true))
-+        return;
-+    struct sched_param param = {.sched_priority = 2};
-+    if (sched_setscheduler(0, SCHED_FIFO | SCHED_RESET_ON_FORK, &param) != 0)
-+        setpriority(PRIO_PROCESS, 0, HAL_PRIORITY_URGENT_DISPLAY);
  }
  
  static bool vsync_wanted(deckard_hwc_composer_device_1 *pdev) {
-@@ -427,10 +441,11 @@ static bool vsync_wanted(deckard_hwc_composer_device_1 *pdev) {
- static void* hwc_vsync_thread(void* data) {
-     auto *pdev = static_cast<deckard_hwc_composer_device_1 *>(data);
-     auto *display = pdev->display;
--    setpriority(PRIO_PROCESS, 0, HAL_PRIORITY_URGENT_DISPLAY);
-+    run_as_display_thread();
+@@ -431,6 +431,7 @@ static void* hwc_vsync_thread(void* data) {
  
      auto last_nudge = std::chrono::steady_clock::now();
      struct timespec rt;
@@ -91,7 +53,7 @@ index d499b4f..482f95d 100644
  
      while (true) {
          if (!vsync_wanted(pdev) && !display->want_frame && display->focus_request < 0) {
-@@ -449,13 +464,21 @@ static void* hwc_vsync_thread(void* data) {
+@@ -449,13 +450,21 @@ static void* hwc_vsync_thread(void* data) {
                  ALOGE("%s:%d error in vsync thread clock_gettime: %s",
                        __FILE__, __LINE__, strerror(errno));
              }
@@ -120,7 +82,7 @@ index d499b4f..482f95d 100644
                  continue;
              }
          }
-@@ -482,12 +505,18 @@ static void* hwc_vsync_thread(void* data) {
+@@ -482,12 +491,18 @@ static void* hwc_vsync_thread(void* data) {
              continue;
          }
  
@@ -141,7 +103,7 @@ index d499b4f..482f95d 100644
          ATRACE_END();
      }
  
-@@ -506,7 +535,7 @@ feedback_presented(void *data,
+@@ -506,7 +521,7 @@ feedback_presented(void *data,
             uint32_t tv_sec_hi,
             uint32_t tv_sec_lo,
             uint32_t tv_nsec,
@@ -150,7 +112,7 @@ index d499b4f..482f95d 100644
             uint32_t,
             uint32_t,
             uint32_t)
-@@ -514,7 +543,10 @@ feedback_presented(void *data,
+@@ -514,7 +529,10 @@ feedback_presented(void *data,
      auto *pdev = static_cast<deckard_hwc_composer_device_1 *>(data);
      wp_presentation_feedback_destroy(feedback);
  
@@ -162,15 +124,7 @@ index d499b4f..482f95d 100644
  }
  
  static void
-@@ -875,6 +907,7 @@ static int hwc_set(struct hwc_composer_device_1* dev,size_t numDisplays,
-                    hwc_display_contents_1_t** displays) {
-     if (HWC_DISPLAY_PRIMARY >= numDisplays || !displays)
-         return 0;
-+    run_as_display_thread();
- 
-     auto *pdev = static_cast<deckard_hwc_composer_device_1 *>(dev);
-     pdev->compositions++;
-@@ -1350,7 +1383,8 @@ static int hwc_open(const struct hw_module_t* module, const char* name,
+@@ -1350,7 +1368,8 @@ static int hwc_open(const struct hw_module_t* module, const char* name,
      // Off until SurfaceFlinger enables it, as HWC1 and HWC2 specify.
      pdev->vsync_callback_enabled = false;
      if (pdev->display->refresh > 1000 && pdev->display->refresh < 1000000)
@@ -181,7 +135,7 @@ index d499b4f..482f95d 100644
      struct timespec rt;
      if (clock_gettime(CLOCK_MONOTONIC, &rt) == -1) {
 diff --git a/hwcomposer/hwcomposer.h b/hwcomposer/hwcomposer.h
-index c7dc62b..e3132cb 100644
+index c7dc62b..a3a07e3 100644
 --- a/hwcomposer/hwcomposer.h
 +++ b/hwcomposer/hwcomposer.h
 @@ -76,6 +76,9 @@ struct deckard_hwc_composer_device_1 : hwc_composer_device_1_t {
@@ -194,29 +148,3 @@ index c7dc62b..e3132cb 100644
  
      int timeline_fd;
      int next_sync_point;
-@@ -93,6 +96,8 @@ struct deckard_hwc_composer_device_1 : hwc_composer_device_1_t {
-     std::unique_ptr<deckard_mode> selected_mode;
- };
- 
-+/* SCHED_FIFO 2, as SurfaceFlinger's display threads, once per thread. */
-+void run_as_display_thread();
- int apply_hwc_layer_to_window(deckard_hwc_composer_device_1 *pdev, hwc_layer_1 *hwc_layer, size_t hwc_layer_index, window *window);
- bool is_blacklisted(struct deckard_hwc_composer_device_1* pdev, const std::string &app_id, const std::string &component);
- void close_windows_for_dead_tasks(struct deckard_hwc_composer_device_1* pdev);
-diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
-index a9a0c92..5b6f16b 100644
---- a/hwcomposer/wayland-hwc.cpp
-+++ b/hwcomposer/wayland-hwc.cpp
-@@ -3854,7 +3854,8 @@ void reconnect_display(struct display *display) {
- static void* wl_conn_thread(void* data) {
-     auto* conn = static_cast<struct wl_conn *>(data);
- 
--    setpriority(PRIO_PROCESS, 0, HAL_PRIORITY_URGENT_DISPLAY);
-+    // Touch reaches Android from here, and presentation times arrive.
-+    run_as_display_thread();
- 
-     while (true) {
-         if (wl_display_dispatch(conn->display) != -1)
--- 
-2.55.0
-
