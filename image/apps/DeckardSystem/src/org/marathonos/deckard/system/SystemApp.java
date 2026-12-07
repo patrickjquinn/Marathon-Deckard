@@ -12,6 +12,7 @@ public final class SystemApp extends Application {
         FillDisplay.start(this);
         ToastBar.start();
         GoogleServices.prepare(this);
+        new Thread(() -> GoogleServices.heartbeat(this), "microg-heartbeat").start();
         Handlers.start(this);
     }
 }
