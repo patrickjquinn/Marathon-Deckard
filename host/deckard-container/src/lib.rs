@@ -15,6 +15,7 @@ pub mod lxc;
 pub mod mounts;
 pub mod network;
 mod pageout;
+pub mod power;
 mod pressure;
 pub mod properties;
 mod resources;
