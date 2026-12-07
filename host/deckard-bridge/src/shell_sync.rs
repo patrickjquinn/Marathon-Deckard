@@ -340,7 +340,11 @@ pub fn sync_nfc(bus: &Connection, path: &Path) -> zbus::Result<()> {
     crate::follow(&bus.clone(), rules, move || {
         if let Some(on) = setting(&bus, NFC_ENABLED) {
             let state = if on { "on" } else { "off" };
-            write(&path, &format!("{state}\n"), &format!("Android NFC {state}"));
+            write(
+                &path,
+                &format!("{state}\n"),
+                &format!("Android NFC {state}"),
+            );
         }
     })?;
     Ok(())

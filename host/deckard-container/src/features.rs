@@ -36,12 +36,12 @@ pub fn write(dir: &Path, devices: &BTreeSet<String>) -> Result<()> {
     let path = dir.join(name);
     if nfc {
         fs::write(path, text)?;
-    } else if let Err(error) = fs::remove_file(path) {
-        if error.kind() != io::ErrorKind::NotFound {
-            return Err(error.into());
-        }
+        return Ok(());
     }
-    Ok(())
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
