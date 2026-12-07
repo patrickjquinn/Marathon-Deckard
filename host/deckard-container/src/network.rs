@@ -207,9 +207,14 @@ impl Network {
              --pid-file={} --user={user} --listen-address=192.168.240.1 \
              {range} --dhcp-lease-max=253 \
              --dhcp-no-override --except-interface=lo --interface={bridge} \
-             --dhcp-leasefile=/var/lib/misc/dnsmasq.{bridge}.leases --dhcp-authoritative",
-            pidfile.display()
+             --dhcp-leasefile={} --dhcp-authoritative",
+            pidfile.display(),
+            self.leases().display()
         ))
+    }
+
+    fn leases(&self) -> PathBuf {
+        PathBuf::from(format!("/var/lib/misc/dnsmasq.{}.leases", self.bridge))
     }
 
     fn delete_bridge(&self) -> Command {
@@ -244,7 +249,7 @@ impl Network {
             format!("ip link add dev {bridge} type bridge"),
             "sysctl -w net.ipv4.ip_forward=1".into(),
             format!("ip addr add 192.168.240.1/24 dev {bridge}"),
-            format!("ip link set dev {bridge} address 00:16:3e:00:00:01"),
+            format!("ip link set dev {bridge} address 02:16:3e:00:00:01"),
             format!("ip link set dev {bridge} up"),
             // On an uplink Android holds the phone's address: the host
             // answers its ARP for that network and takes its packets.
@@ -268,6 +273,9 @@ impl Network {
                 return Err(error);
             }
         }
+        // Android starts without a lease; one left from an earlier MAC
+        // would hold the single uplink address.
+        let _ = fs::remove_file(self.leases());
         if let Err(error) = command::run(self.dnsmasq(None)) {
             self.rollback(&remove);
             return Err(error);

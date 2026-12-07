@@ -148,7 +148,13 @@ impl Lxc {
         }
         let devices = crate::devices::write(&self.root.join(&self.name), self.userns)?;
         let include = format!("lxc.include={}", devices.display());
-        command::run(self.command("lxc-start", &["-d", "-s", &include, "--", "/init"]))?;
+        // Also over configs written before these changed (config_3).
+        let uts = "lxc.uts.name=localhost";
+        let hwaddr = "lxc.net.0.hwaddr=02:16:3e:f9:d3:03";
+        command::run(self.command(
+            "lxc-start",
+            &["-d", "-s", &include, "-s", uts, "-s", hwaddr, "--", "/init"],
+        ))?;
         self.wait_for(State::Running, Duration::from_secs(10))
     }
 

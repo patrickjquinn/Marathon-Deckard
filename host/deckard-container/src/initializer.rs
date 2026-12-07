@@ -355,7 +355,6 @@ impl Init<'_> {
             .replace("@LXC@", &self.instance.lxc().to_string_lossy())
             .replace("@WORK@", &self.instance.work.to_string_lossy())
             .replace("@ARCH@", self.host.lxc_arch)
-            .replace("@NAME@", &self.instance.name)
             .replace("@BRIDGE@", &self.instance.bridge)
     }
 
@@ -862,7 +861,7 @@ mod tests {
             format!("lxc.seccomp.profile = {work}/lxc/deckard/deckard.seccomp\n"),
             "lxc.mount.auto = cgroup:rw sys:ro proc\n".into(),
             "lxc.hook.mount = /usr/libexec/deckard-shared-folders\n".into(),
-            "lxc.uts.name = deckard\n".into(),
+            "lxc.uts.name = localhost\n".into(),
             "lxc.net.0.link = deckard0\n".into(),
         ] {
             assert!(config.contains(&line), "{line:?} missing");
