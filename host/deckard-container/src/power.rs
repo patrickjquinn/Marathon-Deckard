@@ -3,7 +3,9 @@
 //! and for how long the container's `cpu.uclamp.min` rises above the front
 //! boost, which caps every boost inside Android. Boosts only count in front,
 //! each has a longest duration, and a budget bounds the boosted share of any
-//! window, so an app that asks without end cannot hold the CPUs up.
+//! window, so an app that asks without end cannot hold the CPUs up. The host
+//! tells the HAL its `ceiling N`, the most `uclamp.min` the HAL may give the
+//! threads of an ADPF session, whenever it changes.
 
 use std::collections::VecDeque;
 use std::fs::{self, Permissions};
@@ -18,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{
-    AddressFamily, RecvFlags, SocketAddrUnix, SocketFlags, SocketType, accept_with, bind, listen,
-    recv, socket_with, sockopt,
+    AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketFlags, SocketType, accept_with,
+    bind, listen, recv, send, socket_with, sockopt,
 };
 
 /// Device tuning, installed by a device package; built-in defaults without.
@@ -262,6 +264,18 @@ impl Policy {
             .min()
     }
 
+    /// The most `cpu.uclamp.min` Android may give threads of its own (ADPF
+    /// sessions): the interaction level in front, the front boost alone in
+    /// low-power or sustained-performance mode, nothing behind.
+    #[must_use]
+    pub fn ceiling(&self) -> u32 {
+        match self.front {
+            None => 0,
+            Some(front) if self.low_power || self.sustained => front,
+            Some(front) => self.config.interaction.percent.max(front),
+        }
+    }
+
     fn expire(&mut self, now: Instant) {
         self.boosts.retain(|&(until, _)| until > now);
         while self
@@ -317,6 +331,20 @@ struct State {
     policy: Policy,
     group: Option<PathBuf>,
     written: Option<u32>,
+    serving: Option<Arc<Serving>>,
+}
+
+/// One socket thread: told to stop, or woken to look at the policy again.
+#[derive(Debug)]
+struct Serving {
+    stop: AtomicBool,
+    wake: OwnedFd,
+}
+
+impl Serving {
+    fn wake(&self) {
+        let _ = rustix::io::write(&self.wake, &1u64.to_ne_bytes());
+    }
 }
 
 impl Power {
@@ -327,6 +355,7 @@ impl Power {
                 policy: Policy::new(config),
                 group: None,
                 written: None,
+                serving: None,
             }),
         })
     }
@@ -343,45 +372,74 @@ impl Power {
         Self::new(config)
     }
 
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Android is in front of `group` with boost `front`, or behind (`None`).
     pub fn set_front(&self, group: &Path, front: Option<u32>) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
         let now = Instant::now();
         state.policy.set_front(front, now);
         state.group = Some(group.to_owned());
         state.written = None;
         state.write(now);
+        if let Some(serving) = &state.serving {
+            serving.wake();
+        }
     }
 
     fn request(&self, request: Request) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
         let now = Instant::now();
         state.policy.request(request, now);
         state.write(now);
     }
 
-    /// Writes expiries due; returns when the next one is.
-    fn tick(&self) -> Option<Instant> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Writes expiries due; returns when the next one is, and the ceiling.
+    fn tick(&self) -> (Option<Instant>, u32) {
+        let mut state = self.state();
         let now = Instant::now();
         state.write(now);
-        state.policy.next_change(now)
+        (state.policy.next_change(now), state.policy.ceiling())
     }
 
-    /// Serves Android's power HAL on `path` until `stop`, in a thread.
-    pub fn serve(self: &Arc<Self>, path: PathBuf, stop: Arc<AtomicBool>) {
+    /// Serves Android's power HAL on `path`, in a thread, until `stop` or
+    /// the next `serve`.
+    pub fn serve(self: &Arc<Self>, path: PathBuf) -> io::Result<()> {
+        let wake = rustix::event::eventfd(
+            0,
+            rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK,
+        )?;
+        let serving = Arc::new(Serving {
+            stop: AtomicBool::new(false),
+            wake,
+        });
+        if let Some(old) = self.state().serving.replace(Arc::clone(&serving)) {
+            old.stop.store(true, Ordering::Relaxed);
+            old.wake();
+        }
         let power = Arc::clone(self);
         thread::spawn(move || {
-            if let Err(error) = power.listen(&path, &stop) {
+            if let Err(error) = power.listen(&path, &serving) {
                 eprintln!(
                     "deckard-containerd: power hints on {}: {error}",
                     path.display()
                 );
             }
         });
+        Ok(())
     }
 
-    fn listen(&self, path: &Path, stop: &AtomicBool) -> io::Result<()> {
+    /// Stops serving; Android is stopping.
+    pub fn stop(&self) {
+        if let Some(serving) = self.state().serving.take() {
+            serving.stop.store(true, Ordering::Relaxed);
+            serving.wake();
+        }
+    }
+
+    fn listen(&self, path: &Path, serving: &Serving) -> io::Result<()> {
         if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
             fs::remove_file(path)?;
         }
@@ -395,7 +453,7 @@ impl Power {
         fs::set_permissions(path, Permissions::from_mode(0o666))?;
         listen(&listener, 2)?;
         let ours = fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()))?;
-        let result = self.accept_and_read(&listener, stop);
+        let result = self.accept_and_read(&listener, serving);
         // A later session may have bound the path again by now.
         if fs::symlink_metadata(path).is_ok_and(|m| (m.dev(), m.ino()) == ours) {
             let _ = fs::remove_file(path);
@@ -403,33 +461,59 @@ impl Power {
         result
     }
 
-    fn accept_and_read(&self, listener: &OwnedFd, stop: &AtomicBool) -> io::Result<()> {
+    /// Sleeps until Android writes, a boost expires or the policy changes;
+    /// no timer runs while nothing is boosted.
+    fn accept_and_read(&self, listener: &OwnedFd, serving: &Serving) -> io::Result<()> {
         let mut client: Option<OwnedFd> = None;
+        let mut told: Option<u32> = None;
         let mut buffer = [0u8; 128];
-        while !stop.load(Ordering::Relaxed) {
-            let wait = self
-                .tick()
-                .map_or(Duration::from_secs(1), |at| {
-                    at.saturating_duration_since(Instant::now())
-                })
-                .min(Duration::from_secs(1));
-            let timeout = Timespec::try_from(wait).map_err(io::Error::other)?;
-            let mut fds = vec![PollFd::new(listener, PollFlags::IN)];
+        while !serving.stop.load(Ordering::Relaxed) {
+            let (next, ceiling) = self.tick();
+            if let Some(socket) = &client
+                && told != Some(ceiling)
+            {
+                let message = format!("ceiling {ceiling}");
+                if send(
+                    socket,
+                    message.as_bytes(),
+                    SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+                )
+                .is_ok()
+                {
+                    told = Some(ceiling);
+                }
+            }
+            let timeout = next
+                .map(|at| Timespec::try_from(at.saturating_duration_since(Instant::now())))
+                .transpose()
+                .map_err(io::Error::other)?;
+            let mut fds = vec![
+                PollFd::new(&serving.wake, PollFlags::IN),
+                PollFd::new(listener, PollFlags::IN),
+            ];
             if let Some(client) = &client {
                 fds.push(PollFd::new(client, PollFlags::IN));
             }
-            if poll(&mut fds, Some(&timeout))? == 0 {
-                continue;
+            match poll(&mut fds, timeout.as_ref()) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                Ok(_) => {}
+                Err(error) => return Err(error.into()),
             }
-            let (accepting, reading) = (
+            let (waking, accepting, reading) = (
                 fds[0].revents(),
-                fds.get(1).map_or(PollFlags::empty(), PollFd::revents),
+                fds[1].revents(),
+                fds.get(2).map_or(PollFlags::empty(), PollFd::revents),
             );
+            if waking.contains(PollFlags::IN) {
+                let mut count = [0u8; 8];
+                let _ = rustix::io::read(&serving.wake, &mut count);
+            }
             if accepting.contains(PollFlags::IN) {
                 let socket = accept_with(listener, SocketFlags::CLOEXEC)?;
                 let uid = sockopt::socket_peercred(&socket)?.uid.as_raw();
                 if uid == SYSTEM {
                     client = Some(socket);
+                    told = None;
                 } else {
                     eprintln!("deckard-containerd: power hints: refused UID {uid}");
                 }
@@ -618,6 +702,7 @@ mod tests {
         assert_eq!(read()?, "69");
         let next = power
             .tick()
+            .0
             .ok_or_else(|| io::Error::other("no expiry due"))?;
         thread::sleep(next.saturating_duration_since(Instant::now()));
         power.tick();
@@ -636,8 +721,7 @@ mod tests {
         let power = Power::new(Config::defaults(FRONT));
         power.set_front(&group, Some(FRONT));
         let path = dir.path().join("power.sock");
-        let stop = Arc::new(AtomicBool::new(false));
-        power.serve(path.clone(), Arc::clone(&stop));
+        power.serve(path.clone())?;
         let deadline = Instant::now() + Duration::from_secs(5);
         while !path.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
@@ -663,8 +747,33 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(fs::read_to_string(group.join("cpu.uclamp.min"))?, expected);
-        stop.store(true, Ordering::Relaxed);
+        if mine {
+            // The HAL hears the ceiling on connecting and when it changes.
+            let heard = |want: &str| -> io::Result<()> {
+                let mut buffer = [0u8; 64];
+                let (n, _) = recv(&client, &mut buffer, RecvFlags::empty())?;
+                assert_eq!(String::from_utf8_lossy(&buffer[..n]), want);
+                Ok(())
+            };
+            heard("ceiling 69")?;
+            power.set_front(&group, None);
+            heard("ceiling 0")?;
+        }
+        power.stop();
         Ok(())
+    }
+
+    #[test]
+    fn the_ceiling_is_the_interaction_level_in_front_and_nothing_behind() {
+        let (mut policy, now) = policy();
+        assert_eq!(policy.ceiling(), 69);
+        policy.request(Request::LowPower(true), now);
+        assert_eq!(policy.ceiling(), FRONT);
+        policy.request(Request::LowPower(false), now);
+        policy.request(Request::SustainedPerformance(true), now);
+        assert_eq!(policy.ceiling(), FRONT);
+        policy.set_front(None, now);
+        assert_eq!(policy.ceiling(), 0);
     }
 
     #[test]

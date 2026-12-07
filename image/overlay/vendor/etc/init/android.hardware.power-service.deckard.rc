@@ -1,0 +1,5 @@
+service vendor.power-deckard /vendor/bin/hw/android.hardware.power-service.deckard
+    class hal
+    user system
+    group system
+    capabilities SYS_NICE

@@ -141,3 +141,8 @@ system/priv-app/DeviceAsWebcam
 system/product/overlay/ApertureFrameworksBaseOverlay.apk
 system/product/overlay/GlimpseFrameworksBaseOverlay.apk
 system/product/overlay/Launcher3Overlay.apk
+
+# AOSP's example power HAL; android.hardware.power-service.deckard replaces it.
+vendor/bin/hw/android.hardware.power-service.example
+vendor/etc/init/power-default.rc
+vendor/etc/vintf/manifest/power-default.xml

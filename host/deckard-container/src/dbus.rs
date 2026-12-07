@@ -206,7 +206,6 @@ struct Backend {
     resource_profile: crate::resources::Profile,
     /// Android's power hints, within the profile's bounds.
     power: Arc<crate::power::Power>,
-    power_stop: Option<Arc<AtomicBool>>,
 }
 
 impl Backend {
@@ -356,10 +355,8 @@ impl Backend {
         if !dir.is_dir() {
             return;
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        self.power.serve(dir.join("power.sock"), Arc::clone(&stop));
-        if let Some(old) = self.power_stop.replace(stop) {
-            old.store(true, Ordering::Relaxed);
+        if let Err(error) = self.power.serve(dir.join("power.sock")) {
+            eprintln!("deckard-containerd: power hints: {error}");
         }
     }
 
@@ -368,9 +365,7 @@ impl Backend {
         if let Some(stop) = self.hardware_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
-        if let Some(stop) = self.power_stop.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
+        self.power.stop();
         if let Some(lan) = self.lan.take() {
             lan.stop();
         }
@@ -498,7 +493,6 @@ impl ContainerService {
             power: crate::power::Power::load(crate::resources::front_boost(
                 &crate::resources::cpu_capacities(),
             )),
-            power_stop: None,
         };
         let state = ServiceState {
             backend,

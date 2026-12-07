@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 12:07:34 +0000
+Subject: [PATCH] device: Use Deckard's power HAL
+
+Android's boosts, modes and ADPF sessions go to the host through
+android.hardware.power-service.deckard (hardware/deckard/power) instead
+of AOSP's example HAL, which ignored them.
+---
+ device.mk | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/device.mk b/device.mk
+index 9b0bd2d..f773264 100644
+--- a/device.mk
++++ b/device.mk
+@@ -302,7 +302,7 @@ PRODUCT_COPY_FILES += \
+ 
+ # Power
+ PRODUCT_PACKAGES += \
+-    android.hardware.power-service.example
++    android.hardware.power-service.deckard
+ 
+ # Remove unwanted packages
+ PRODUCT_PACKAGES += \

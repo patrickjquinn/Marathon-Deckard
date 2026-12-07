@@ -1,0 +1,707 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 12:15:13 +0000
+Subject: [PATCH] power: Hand Android's power hints to the host
+
+AOSP's example power HAL ignored every boost and mode and returned
+sessions that did nothing. Replace it with one that sends INTERACTION
+and DISPLAY_UPDATE_IMMINENT boosts and the LAUNCH, LOW_POWER and
+SUSTAINED_PERFORMANCE modes to deckard-containerd over
+/data/deckard/power.sock. The host decides how far the container's
+cpu.uclamp.min rises.
+
+ADPF sessions set their threads' uclamp.min from how their work
+durations compare with the target: up quickly while over, down slowly
+while under. The value never goes above the ceiling the host sends
+("ceiling N"), which is 0 when Android is behind or the host is
+missing. Without per-thread uclamp in the kernel, the HAL reports ADPF
+as unsupported.
+---
+ power/Android.bp                              |  25 +++
+ power/HintSession.cpp                         | 146 +++++++++++++++
+ power/HintSession.h                           |  54 ++++++
+ power/Host.cpp                                |  83 +++++++++
+ power/Host.h                                  |  37 ++++
+ power/Power.cpp                               | 175 ++++++++++++++++++
+ power/Power.h                                 |  56 ++++++
+ .../android.hardware.power-service.deckard.rc |   5 +
+ ...android.hardware.power-service.deckard.xml |   7 +
+ power/service.cpp                             |  18 ++
+ 10 files changed, 606 insertions(+)
+ create mode 100644 power/Android.bp
+ create mode 100644 power/HintSession.cpp
+ create mode 100644 power/HintSession.h
+ create mode 100644 power/Host.cpp
+ create mode 100644 power/Host.h
+ create mode 100644 power/Power.cpp
+ create mode 100644 power/Power.h
+ create mode 100644 power/android.hardware.power-service.deckard.rc
+ create mode 100644 power/android.hardware.power-service.deckard.xml
+ create mode 100644 power/service.cpp
+
+diff --git a/power/Android.bp b/power/Android.bp
+new file mode 100644
+index 0000000..b186f5d
+--- /dev/null
++++ b/power/Android.bp
+@@ -0,0 +1,25 @@
++// Android's power hints, decided by the host (deckard-containerd's power.rs).
++
++cc_binary {
++    name: "android.hardware.power-service.deckard",
++    relative_install_path: "hw",
++    init_rc: ["android.hardware.power-service.deckard.rc"],
++    vintf_fragments: ["android.hardware.power-service.deckard.xml"],
++    vendor: true,
++    defaults: ["android.hardware.power-ndk_shared"],
++    shared_libs: [
++        "android.hardware.common-V2-ndk",
++        "android.hardware.common.fmq-V1-ndk",
++        "libbase",
++        "libbinder_ndk",
++        "libfmq",
++        "liblog",
++        "libutils",
++    ],
++    srcs: [
++        "HintSession.cpp",
++        "Host.cpp",
++        "Power.cpp",
++        "service.cpp",
++    ],
++}
+diff --git a/power/HintSession.cpp b/power/HintSession.cpp
+new file mode 100644
+index 0000000..ae1b346
+--- /dev/null
++++ b/power/HintSession.cpp
+@@ -0,0 +1,146 @@
++#define LOG_TAG "android.hardware.power-service.deckard"
++
++#include "HintSession.h"
++
++#include <android-base/logging.h>
++#include <linux/sched.h>
++#include <linux/sched/types.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++
++#include <algorithm>
++
++namespace aidl::android::hardware::power::impl::deckard {
++
++using ndk::ScopedAStatus;
++
++namespace {
++
++// Raise fast when work runs over its target, ease off slowly under it.
++constexpr double kGainUp = 0.5;
++constexpr double kGainDown = 0.05;
++
++bool setUclampMin(int32_t tid, int percent) {
++    sched_attr attr{};
++    attr.size = sizeof(attr);
++    attr.sched_flags = SCHED_FLAG_KEEP_ALL | SCHED_FLAG_UTIL_CLAMP_MIN;
++    attr.sched_util_min = static_cast<uint32_t>(percent) * 1024 / 100;
++    return syscall(__NR_sched_setattr, tid, &attr, 0) == 0;
++}
++
++}  // namespace
++
++bool uclampSupported() {
++    static const bool supported = setUclampMin(gettid(), 0);
++    return supported;
++}
++
++HintSession::HintSession(Host& host, int32_t id, std::vector<int32_t> threads, int64_t targetNanos)
++    : mHost(host), mId(id), mThreads(std::move(threads)), mTargetNanos(targetNanos) {}
++
++HintSession::~HintSession() {
++    std::lock_guard lock(mLock);
++    releaseLocked();
++}
++
++void HintSession::applyLocked() {
++    const int want = (mPaused || mClosed) ? 0 : std::min(static_cast<int>(mBoost), mHost.ceiling());
++    if (want == mApplied) return;
++    for (int32_t tid : mThreads) setUclampMin(tid, want);
++    mApplied = want;
++}
++
++void HintSession::releaseLocked() {
++    if (mApplied == 0) return;
++    for (int32_t tid : mThreads) setUclampMin(tid, 0);
++    mApplied = 0;
++}
++
++void HintSession::ceilingChanged() {
++    std::lock_guard lock(mLock);
++    applyLocked();
++}
++
++ScopedAStatus HintSession::updateTargetWorkDuration(int64_t targetDurationNanos) {
++    if (targetDurationNanos <= 0) return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    std::lock_guard lock(mLock);
++    mTargetNanos = targetDurationNanos;
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus HintSession::reportActualWorkDuration(const std::vector<WorkDuration>& durations) {
++    std::lock_guard lock(mLock);
++    if (mClosed || mTargetNanos <= 0) return ScopedAStatus::ok();
++    for (const auto& work : durations) {
++        const double error = static_cast<double>(work.durationNanos - mTargetNanos) / mTargetNanos;
++        mBoost += 100 * error * (error > 0 ? kGainUp : kGainDown);
++        mBoost = std::clamp(mBoost, 0.0, 100.0);
++    }
++    applyLocked();
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus HintSession::pause() {
++    std::lock_guard lock(mLock);
++    mPaused = true;
++    applyLocked();
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus HintSession::resume() {
++    std::lock_guard lock(mLock);
++    mPaused = false;
++    applyLocked();
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus HintSession::close() {
++    std::lock_guard lock(mLock);
++    mClosed = true;
++    releaseLocked();
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus HintSession::sendHint(SessionHint hint) {
++    std::lock_guard lock(mLock);
++    switch (hint) {
++        case SessionHint::CPU_LOAD_UP:
++            mBoost = 100;
++            mHost.send("hint load_up");
++            break;
++        case SessionHint::CPU_LOAD_DOWN:
++            mBoost /= 2;
++            break;
++        case SessionHint::CPU_LOAD_RESET:
++            mBoost = std::max(mBoost, 50.0);
++            mHost.send("hint load_reset");
++            break;
++        case SessionHint::CPU_LOAD_RESUME:
++            mHost.send("hint load_resume");
++            break;
++        default:
++            return ScopedAStatus::ok();
++    }
++    applyLocked();
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus HintSession::setThreads(const std::vector<int32_t>& threadIds) {
++    if (threadIds.empty()) return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    std::lock_guard lock(mLock);
++    releaseLocked();
++    mThreads = threadIds;
++    applyLocked();
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus HintSession::setMode(SessionMode, bool) {
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus HintSession::getSessionConfig(SessionConfig* _aidl_return) {
++    _aidl_return->id = mId;
++    return ScopedAStatus::ok();
++}
++
++}  // namespace aidl::android::hardware::power::impl::deckard
+diff --git a/power/HintSession.h b/power/HintSession.h
+new file mode 100644
+index 0000000..e2d3d3a
+--- /dev/null
++++ b/power/HintSession.h
+@@ -0,0 +1,54 @@
++#pragma once
++
++#include <aidl/android/hardware/power/BnPowerHintSession.h>
++#include <aidl/android/hardware/power/SessionHint.h>
++#include <aidl/android/hardware/power/SessionMode.h>
++#include <aidl/android/hardware/power/WorkDuration.h>
++
++#include <mutex>
++#include <vector>
++
++#include "Host.h"
++
++namespace aidl::android::hardware::power::impl::deckard {
++
++/* Whether this kernel takes per-thread uclamp; ADPF sessions need it. */
++bool uclampSupported();
++
++/* An ADPF session: the uclamp.min of its threads follows how its work
++ * durations compare with the target, up to the host's ceiling. */
++class HintSession : public BnPowerHintSession {
++  public:
++    HintSession(Host& host, int32_t id, std::vector<int32_t> threads, int64_t targetNanos);
++    ~HintSession() override;
++
++    ndk::ScopedAStatus updateTargetWorkDuration(int64_t targetDurationNanos) override;
++    ndk::ScopedAStatus reportActualWorkDuration(
++            const std::vector<WorkDuration>& durations) override;
++    ndk::ScopedAStatus pause() override;
++    ndk::ScopedAStatus resume() override;
++    ndk::ScopedAStatus close() override;
++    ndk::ScopedAStatus sendHint(SessionHint hint) override;
++    ndk::ScopedAStatus setThreads(const std::vector<int32_t>& threadIds) override;
++    ndk::ScopedAStatus setMode(SessionMode mode, bool enabled) override;
++    ndk::ScopedAStatus getSessionConfig(SessionConfig* _aidl_return) override;
++
++    /* The host's ceiling changed. */
++    void ceilingChanged();
++
++  private:
++    void applyLocked();
++    void releaseLocked();
++
++    Host& mHost;
++    const int32_t mId;
++    std::mutex mLock;
++    std::vector<int32_t> mThreads;
++    int64_t mTargetNanos;
++    double mBoost = 0;  // percent
++    int mApplied = 0;   // percent, as set on mThreads
++    bool mPaused = false;
++    bool mClosed = false;
++};
++
++}  // namespace aidl::android::hardware::power::impl::deckard
+diff --git a/power/Host.cpp b/power/Host.cpp
+new file mode 100644
+index 0000000..2af88b6
+--- /dev/null
++++ b/power/Host.cpp
+@@ -0,0 +1,83 @@
++#define LOG_TAG "android.hardware.power-service.deckard"
++
++#include "Host.h"
++
++#include <android-base/logging.h>
++#include <fcntl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include <cstdio>
++#include <cstring>
++#include <thread>
++
++namespace aidl::android::hardware::power::impl::deckard {
++
++namespace {
++constexpr char kSocketPath[] = "/data/deckard/power.sock";
++// A host without the socket is not asked again sooner than this.
++constexpr auto kRetry = std::chrono::seconds(5);
++}  // namespace
++
++Host::Host(std::function<void()> onCeiling) : mOnCeiling(std::move(onCeiling)) {
++    std::lock_guard lock(mLock);
++    connectLocked();
++}
++
++bool Host::connectLocked() {
++    if (mSocket.ok()) return true;
++    const auto now = std::chrono::steady_clock::now();
++    if (mLastTry.time_since_epoch().count() != 0 && now - mLastTry < kRetry) return false;
++    mLastTry = now;
++    ::android::base::unique_fd socket(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
++    if (!socket.ok()) return false;
++    sockaddr_un addr{.sun_family = AF_UNIX};
++    strlcpy(addr.sun_path, kSocketPath, sizeof(addr.sun_path));
++    if (TEMP_FAILURE_RETRY(::connect(socket.get(), reinterpret_cast<sockaddr*>(&addr),
++                                     sizeof(addr))) != 0) {
++        return false;
++    }
++    int reader = ::fcntl(socket.get(), F_DUPFD_CLOEXEC, 0);
++    if (reader < 0) return false;
++    mSocket = std::move(socket);
++    std::thread([this, reader, generation = ++mGeneration] { readLoop(reader, generation); })
++            .detach();
++    LOG(INFO) << "connected to the host";
++    return true;
++}
++
++void Host::send(const std::string& message) {
++    std::lock_guard lock(mLock);
++    if (!connectLocked()) return;
++    if (TEMP_FAILURE_RETRY(::send(mSocket.get(), message.data(), message.size(),
++                                  MSG_NOSIGNAL | MSG_DONTWAIT)) < 0 &&
++        errno != EAGAIN) {
++        mSocket.reset();
++    }
++}
++
++void Host::readLoop(int fd, uint64_t generation) {
++    ::android::base::unique_fd socket(fd);
++    char buffer[64];
++    while (true) {
++        ssize_t n = TEMP_FAILURE_RETRY(::recv(socket.get(), buffer, sizeof(buffer) - 1, 0));
++        if (n <= 0) break;
++        buffer[n] = '\0';
++        int ceiling = 0;
++        if (std::sscanf(buffer, "ceiling %d", &ceiling) == 1 && ceiling >= 0 && ceiling <= 100) {
++            mCeiling.store(ceiling);
++            mOnCeiling();
++        }
++    }
++    {
++        std::lock_guard lock(mLock);
++        if (generation != mGeneration) return;
++        mSocket.reset();
++    }
++    mCeiling.store(0);
++    mOnCeiling();
++    LOG(INFO) << "the host went away";
++}
++
++}  // namespace aidl::android::hardware::power::impl::deckard
+diff --git a/power/Host.h b/power/Host.h
+new file mode 100644
+index 0000000..b2455a9
+--- /dev/null
++++ b/power/Host.h
+@@ -0,0 +1,37 @@
++#pragma once
++
++#include <android-base/unique_fd.h>
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <functional>
++#include <mutex>
++#include <string>
++
++namespace aidl::android::hardware::power::impl::deckard {
++
++/* The host's side of the power HAL: deckard-containerd on
++ * /data/deckard/power.sock. Requests go out as one line each; the host
++ * answers only with "ceiling N", the most uclamp.min (percent) a session may
++ * give its threads, on connecting and whenever it changes. Without the host
++ * the ceiling is 0, so sessions change nothing. */
++class Host {
++  public:
++    explicit Host(std::function<void()> onCeiling);
++    void send(const std::string& message);
++    int ceiling() const { return mCeiling.load(); }
++
++  private:
++    bool connectLocked();
++    void readLoop(int fd, uint64_t generation);
++
++    std::function<void()> mOnCeiling;
++    std::mutex mLock;
++    ::android::base::unique_fd mSocket;
++    uint64_t mGeneration = 0;
++    std::chrono::steady_clock::time_point mLastTry{};
++    std::atomic<int> mCeiling{0};
++};
++
++}  // namespace aidl::android::hardware::power::impl::deckard
+diff --git a/power/Power.cpp b/power/Power.cpp
+new file mode 100644
+index 0000000..639b8c1
+--- /dev/null
++++ b/power/Power.cpp
+@@ -0,0 +1,175 @@
++#define LOG_TAG "android.hardware.power-service.deckard"
++
++#include "Power.h"
++
++#include <android-base/logging.h>
++#include <fmq/AidlMessageQueue.h>
++
++#include <string>
++#include <thread>
++
++#include "HintSession.h"
++
++namespace aidl::android::hardware::power::impl::deckard {
++
++using ::aidl::android::hardware::common::fmq::SynchronizedReadWrite;
++using ::android::AidlMessageQueue;
++using ndk::ScopedAStatus;
++
++namespace {
++
++constexpr int64_t bit(auto value) {
++    return int64_t{1} << static_cast<int>(value);
++}
++
++constexpr int64_t kModes = bit(Mode::LAUNCH) | bit(Mode::LOW_POWER) |
++                           bit(Mode::SUSTAINED_PERFORMANCE);
++constexpr int64_t kBoosts = bit(Boost::INTERACTION) | bit(Boost::DISPLAY_UPDATE_IMMINENT);
++constexpr int64_t kSessionHints = bit(SessionHint::CPU_LOAD_UP) | bit(SessionHint::CPU_LOAD_DOWN) |
++                                  bit(SessionHint::CPU_LOAD_RESET) |
++                                  bit(SessionHint::CPU_LOAD_RESUME);
++
++const char* modeName(Mode mode) {
++    switch (mode) {
++        case Mode::LAUNCH:
++            return "launch";
++        case Mode::LOW_POWER:
++            return "low_power";
++        case Mode::SUSTAINED_PERFORMANCE:
++            return "sustained_performance";
++        default:
++            return nullptr;
++    }
++}
++
++const char* boostName(Boost boost) {
++    switch (boost) {
++        case Boost::INTERACTION:
++            return "interaction";
++        case Boost::DISPLAY_UPDATE_IMMINENT:
++            return "display_update_imminent";
++        default:
++            return nullptr;
++    }
++}
++
++}  // namespace
++
++Power::Power() : mHost([this] { ceilingChanged(); }) {
++    LOG(INFO) << "ADPF sessions " << (uclampSupported() ? "on" : "off (no per-thread uclamp)");
++}
++
++void Power::ceilingChanged() {
++    std::vector<std::shared_ptr<HintSession>> live;
++    {
++        std::lock_guard lock(mLock);
++        for (auto& weak : mSessions)
++            if (auto session = weak.lock()) live.push_back(std::move(session));
++    }
++    for (auto& session : live) session->ceilingChanged();
++}
++
++ScopedAStatus Power::setMode(Mode type, bool enabled) {
++    if (const char* name = modeName(type))
++        mHost.send(std::string("mode ") + name + (enabled ? " 1" : " 0"));
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus Power::isModeSupported(Mode type, bool* _aidl_return) {
++    *_aidl_return = modeName(type) != nullptr;
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus Power::setBoost(Boost type, int32_t durationMs) {
++    if (const char* name = boostName(type))
++        mHost.send(std::string("boost ") + name + " " + std::to_string(std::max(durationMs, 0)));
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus Power::isBoostSupported(Boost type, bool* _aidl_return) {
++    *_aidl_return = boostName(type) != nullptr;
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus Power::createHintSession(int32_t, int32_t, const std::vector<int32_t>& threadIds,
++                                       int64_t durationNanos,
++                                       std::shared_ptr<IPowerHintSession>* _aidl_return) {
++    *_aidl_return = nullptr;
++    if (!uclampSupported()) return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    if (threadIds.empty() || durationNanos <= 0)
++        return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    std::lock_guard lock(mLock);
++    std::erase_if(mSessions, [](const auto& weak) { return weak.expired(); });
++    auto session = ndk::SharedRefBase::make<HintSession>(mHost, mNextId++, threadIds,
++                                                         durationNanos);
++    mSessions.push_back(session);
++    *_aidl_return = session;
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus Power::createHintSessionWithConfig(int32_t tgid, int32_t uid,
++                                                 const std::vector<int32_t>& threadIds,
++                                                 int64_t durationNanos, SessionTag,
++                                                 SessionConfig* config,
++                                                 std::shared_ptr<IPowerHintSession>* _aidl_return) {
++    auto status = createHintSession(tgid, uid, threadIds, durationNanos, _aidl_return);
++    if (status.isOk()) (*_aidl_return)->getSessionConfig(config);
++    return status;
++}
++
++ScopedAStatus Power::getHintSessionPreferredRate(int64_t* outNanoseconds) {
++    if (!uclampSupported()) return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    *outNanoseconds = 16666666;
++    return ScopedAStatus::ok();
++}
++
++// Android only uses a channel with its own event flag; without one it keeps
++// to binder calls, as with AOSP's example HAL.
++ScopedAStatus Power::getSessionChannel(int32_t, int32_t, ChannelConfig* _aidl_return) {
++    static AidlMessageQueue<ChannelMessage, SynchronizedReadWrite> queue{20, true};
++    static std::thread drain([] {
++        ChannelMessage message;
++        while (queue.readBlocking(&message, 1, 0)) {
++        }
++    });
++    _aidl_return->channelDescriptor = queue.dupeDesc();
++    _aidl_return->readFlagBitmask = 0x01;
++    _aidl_return->writeFlagBitmask = 0x02;
++    _aidl_return->eventFlagDescriptor = std::nullopt;
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus Power::closeSessionChannel(int32_t, int32_t) {
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus Power::getSupportInfo(SupportInfo* _aidl_return) {
++    const bool sessions = uclampSupported();
++    *_aidl_return = SupportInfo{
++            .usesSessions = sessions,
++            .modes = kModes,
++            .boosts = kBoosts,
++            .sessionHints = sessions ? kSessionHints : 0,
++            .sessionModes = 0,
++            .sessionTags = 0,
++    };
++    return ScopedAStatus::ok();
++}
++
++ScopedAStatus Power::getCpuHeadroom(const CpuHeadroomParams&, CpuHeadroomResult*) {
++    return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++}
++
++ScopedAStatus Power::getGpuHeadroom(const GpuHeadroomParams&, GpuHeadroomResult*) {
++    return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++}
++
++ScopedAStatus Power::sendCompositionData(const std::vector<CompositionData>&) {
++    return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++}
++
++ScopedAStatus Power::sendCompositionUpdate(const CompositionUpdate&) {
++    return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++}
++
++}  // namespace aidl::android::hardware::power::impl::deckard
+diff --git a/power/Power.h b/power/Power.h
+new file mode 100644
+index 0000000..140418f
+--- /dev/null
++++ b/power/Power.h
+@@ -0,0 +1,56 @@
++#pragma once
++
++#include <aidl/android/hardware/power/BnPower.h>
++
++#include <memory>
++#include <mutex>
++#include <vector>
++
++#include "Host.h"
++
++namespace aidl::android::hardware::power::impl::deckard {
++
++class HintSession;
++
++/* IPower for Deckard: boosts and modes go to the host, which decides how far
++ * the container's CPUs rise; ADPF sessions set their threads' uclamp.min up
++ * to the host's ceiling. */
++class Power : public BnPower {
++  public:
++    Power();
++
++    ndk::ScopedAStatus setMode(Mode type, bool enabled) override;
++    ndk::ScopedAStatus isModeSupported(Mode type, bool* _aidl_return) override;
++    ndk::ScopedAStatus setBoost(Boost type, int32_t durationMs) override;
++    ndk::ScopedAStatus isBoostSupported(Boost type, bool* _aidl_return) override;
++    ndk::ScopedAStatus createHintSession(int32_t tgid, int32_t uid,
++                                         const std::vector<int32_t>& threadIds,
++                                         int64_t durationNanos,
++                                         std::shared_ptr<IPowerHintSession>* _aidl_return) override;
++    ndk::ScopedAStatus createHintSessionWithConfig(
++            int32_t tgid, int32_t uid, const std::vector<int32_t>& threadIds, int64_t durationNanos,
++            SessionTag tag, SessionConfig* config,
++            std::shared_ptr<IPowerHintSession>* _aidl_return) override;
++    ndk::ScopedAStatus getHintSessionPreferredRate(int64_t* outNanoseconds) override;
++    ndk::ScopedAStatus getSessionChannel(int32_t tgid, int32_t uid,
++                                         ChannelConfig* _aidl_return) override;
++    ndk::ScopedAStatus closeSessionChannel(int32_t tgid, int32_t uid) override;
++    ndk::ScopedAStatus getSupportInfo(SupportInfo* _aidl_return) override;
++    ndk::ScopedAStatus getCpuHeadroom(const CpuHeadroomParams& params,
++                                      CpuHeadroomResult* _aidl_return) override;
++    ndk::ScopedAStatus getGpuHeadroom(const GpuHeadroomParams& params,
++                                      GpuHeadroomResult* _aidl_return) override;
++    ndk::ScopedAStatus sendCompositionData(const std::vector<CompositionData>& data) override;
++    ndk::ScopedAStatus sendCompositionUpdate(const CompositionUpdate& update) override;
++
++  private:
++    void ceilingChanged();
++
++    std::mutex mLock;
++    std::vector<std::weak_ptr<HintSession>> mSessions;
++    int32_t mNextId = 1;
++    // Last: its reader thread calls ceilingChanged() as soon as it connects.
++    Host mHost;
++};
++
++}  // namespace aidl::android::hardware::power::impl::deckard
+diff --git a/power/android.hardware.power-service.deckard.rc b/power/android.hardware.power-service.deckard.rc
+new file mode 100644
+index 0000000..83ba9bf
+--- /dev/null
++++ b/power/android.hardware.power-service.deckard.rc
+@@ -0,0 +1,5 @@
++service vendor.power-deckard /vendor/bin/hw/android.hardware.power-service.deckard
++    class hal
++    user system
++    group system
++    capabilities SYS_NICE
+diff --git a/power/android.hardware.power-service.deckard.xml b/power/android.hardware.power-service.deckard.xml
+new file mode 100644
+index 0000000..1bb73f3
+--- /dev/null
++++ b/power/android.hardware.power-service.deckard.xml
+@@ -0,0 +1,7 @@
++<manifest version="1.0" type="device">
++    <hal format="aidl">
++        <name>android.hardware.power</name>
++        <version>6</version>
++        <fqname>IPower/default</fqname>
++    </hal>
++</manifest>
+diff --git a/power/service.cpp b/power/service.cpp
+new file mode 100644
+index 0000000..98899bf
+--- /dev/null
++++ b/power/service.cpp
+@@ -0,0 +1,18 @@
++#define LOG_TAG "android.hardware.power-service.deckard"
++
++#include <android-base/logging.h>
++#include <android/binder_manager.h>
++#include <android/binder_process.h>
++
++#include "Power.h"
++
++using aidl::android::hardware::power::impl::deckard::Power;
++
++int main() {
++    ABinderProcess_setThreadPoolMaxThreadCount(0);
++    auto power = ndk::SharedRefBase::make<Power>();
++    const std::string instance = std::string(Power::descriptor) + "/default";
++    CHECK_EQ(AServiceManager_addService(power->asBinder().get(), instance.c_str()), STATUS_OK);
++    ABinderProcess_joinThreadPool();
++    return EXIT_FAILURE;
++}
