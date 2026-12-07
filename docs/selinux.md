@@ -50,3 +50,19 @@ allow.
    init taking its context from the loaded policy. Add Deckard policy for the
    composer, bridge sockets, camera and sensor services, and overlays.
 3. Enforce once Android boots with no denials and every HAL works.
+
+## Dry run
+
+`tools/sepolicy-dryrun/run.sh <kernel Image>` boots a throwaway arm64 VM with
+a static init. The init loads the policy, then runs host-like operations in
+the kernel domain three times: with no policy, permissive, and enforcing.
+Those operations are files, proc and sysfs, Unix and inet sockets, exec,
+setuid and /dev/null. It finishes by counting `avc:` lines in the kernel log.
+
+Run on 7 December 2026 against Fedora Asahi 7.1.13 under KVM (LSM list
+`lockdown,capability,yama,selinux,bpf,landlock,ipe,ima,evm`):
+
+- the 800,868-byte policy loaded, with 107 classes;
+- the context changed from `kernel` to `u:r:kernel:s0`;
+- all 14 operations passed in each mode, enforcing included;
+- 0 AVC lines.
