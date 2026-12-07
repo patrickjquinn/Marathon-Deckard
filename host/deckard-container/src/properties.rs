@@ -33,19 +33,35 @@ const FINGERPRINTS: &[&str] = &[
     "ro.odm.build.fingerprint",
 ];
 
-/// The maker, board and SoC from the device tree's first and last
-/// `compatible` entries, such as `jolla,jp2601` and `mediatek,mt6858`.
+/// The phone's maker, device and SoC as the host knows them: from the device
+/// tree's first and last `compatible` entries (`jolla,jp2601` and
+/// `mediatek,mt6858`), or from DMI on hosts without one.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Identity {
     pub maker: String,
     pub device: String,
-    pub soc_maker: String,
-    pub soc: String,
+    /// Only from DMI: Init already takes a device tree's `model`.
+    pub model: Option<String>,
+    /// The SoC's maker and part, such as `MediaTek` and `mt6858`.
+    pub soc: Option<(String, String)>,
+}
+
+fn plain(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 impl Identity {
-    /// # Errors
-    /// None: a missing or unusual device tree gives `None`.
+    /// The device tree's identity, else DMI's.
+    #[must_use]
+    pub fn probe() -> Option<Self> {
+        Self::from_device_tree(Path::new("/proc/device-tree"))
+            .or_else(|| Self::from_dmi(Path::new("/sys/class/dmi/id")))
+    }
+
     #[must_use]
     pub fn from_device_tree(root: &Path) -> Option<Self> {
         let compatible = fs::read(root.join("compatible")).ok()?;
@@ -54,39 +70,58 @@ impl Identity {
             .filter(|entry| !entry.is_empty())
             .collect();
         let pair = |entry: &&[u8]| {
-            let text = std::str::from_utf8(entry).ok()?;
-            let (maker, part) = text.split_once(',')?;
-            let plain = |value: &str| {
-                !value.is_empty()
-                    && value.len() <= 64
-                    && value.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-                    })
-            };
-            (plain(maker) && plain(part)).then(|| (maker.to_owned(), part.to_owned()))
+            let (maker, part) = std::str::from_utf8(entry).ok()?.split_once(',')?;
+            (plain(maker) && plain(part)).then(|| (display_name(maker), part.to_owned()))
         };
         let (maker, device) = pair(entries.first()?)?;
-        let (soc_maker, soc) = pair(entries.last()?)?;
+        let soc = pair(entries.last()?)?;
         (entries.len() > 1).then_some(Self {
             maker,
             device,
-            soc_maker,
-            soc,
+            model: None,
+            soc: Some(soc),
+        })
+    }
+
+    #[must_use]
+    pub fn from_dmi(root: &Path) -> Option<Self> {
+        let read = |name: &str| {
+            let value = fs::read_to_string(root.join(name)).ok()?;
+            let value = value.trim();
+            let printable = value.len() <= 64 && !value.chars().any(char::is_control);
+            (!value.is_empty() && printable).then(|| value.to_owned())
+        };
+        let (maker, model) = (read("sys_vendor")?, read("product_name")?);
+        let device: String = model
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        Some(Self {
+            maker,
+            device,
+            model: Some(model),
+            soc: None,
         })
     }
 
     fn properties(&self) -> Vec<(&'static str, String)> {
-        let maker = display_name(&self.maker);
-        vec![
-            ("ro.product.deckard.brand", maker.clone()),
-            ("ro.product.deckard.manufacturer", maker),
+        let mut properties = vec![
+            ("ro.product.deckard.brand", self.maker.clone()),
+            ("ro.product.deckard.manufacturer", self.maker.clone()),
             ("ro.product.deckard.device", self.device.clone()),
             ("ro.product.board", self.device.clone()),
             ("ro.build.product", self.device.clone()),
-            ("ro.board.platform", self.soc.clone()),
-            ("ro.soc.manufacturer", display_name(&self.soc_maker)),
-            ("ro.soc.model", self.soc.to_ascii_uppercase()),
-        ]
+        ];
+        if let Some(model) = &self.model {
+            properties.push(("ro.product.deckard.model", model.clone()));
+        }
+        if let Some((maker, part)) = &self.soc {
+            properties.push(("ro.board.platform", part.clone()));
+            properties.push(("ro.soc.manufacturer", maker.clone()));
+            properties.push(("ro.soc.model", part.to_ascii_uppercase()));
+        }
+        properties
     }
 }
 
@@ -94,10 +129,13 @@ impl Identity {
 fn display_name(prefix: &str) -> String {
     match prefix {
         "brcm" => "Broadcom".into(),
+        "fsl" | "nxp" => "NXP".into(),
         "mediatek" => "MediaTek".into(),
+        "nvidia" => "NVIDIA".into(),
         "pine64" => "PINE64".into(),
         "qcom" => "Qualcomm".into(),
         "raspberrypi" => "Raspberry Pi".into(),
+        "ti" => "Texas Instruments".into(),
         _ => {
             let mut chars = prefix.chars();
             chars.next().map_or_else(String::new, |first| {
@@ -183,7 +221,7 @@ pub fn render(
         };
         let brand = named("ro.product.deckard.brand").unwrap_or_else(|| "deckard".into());
         let device = named("ro.product.deckard.device").unwrap_or_else(|| "deckard".into());
-        let brand = brand.replace(' ', "");
+        let brand: String = brand.chars().filter(char::is_ascii_alphanumeric).collect();
         let fingerprint = template
             .replace("{brand}", &brand)
             .replace("{device}", &device);
@@ -237,7 +275,7 @@ pub fn write(work: &Path, fields: &HashMap<String, String>, uid: u32) -> Result<
     )?;
     let base = fs::read_to_string(&base_path)?;
     let sensors = Path::new("/usr/bin/waydroid-sensord").exists();
-    let identity = Identity::from_device_tree(Path::new("/proc/device-tree"));
+    let identity = Identity::probe();
     let properties = render(&base, fields, sensors, identity.as_ref())?;
     let untrusted = "untrusted Android work directory";
     let directory = owned(work, untrusted)?;
@@ -339,6 +377,58 @@ mod tests {
             assert!(result.contains(line), "{line:?} missing from {result}");
         }
         assert!(!result.contains("deckard.build.fingerprint="));
+        Ok(())
+    }
+
+    #[test]
+    fn names_other_ports_by_their_makers() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for (compatible, expected) in [
+            (
+                &b"purism,librem5r4\0purism,librem5\0fsl,imx8mq\0"[..],
+                ("Purism", "librem5r4", "NXP", "imx8mq"),
+            ),
+            (
+                b"pine64,pinephone-1.2\0pine64,pinephone\0allwinner,sun50i-a64\0",
+                ("PINE64", "pinephone-1.2", "Allwinner", "sun50i-a64"),
+            ),
+            (
+                b"raspberrypi,5-model-b\0brcm,bcm2712\0",
+                ("Raspberry Pi", "5-model-b", "Broadcom", "bcm2712"),
+            ),
+            (
+                b"zinwa,q25\0mediatek,mt8781\0mediatek,mt6789\0",
+                ("Zinwa", "q25", "MediaTek", "mt6789"),
+            ),
+        ] {
+            fs::write(root.path().join("compatible"), compatible)?;
+            let identity = Identity::from_device_tree(root.path()).ok_or("no identity")?;
+            let (maker, device, soc_maker, soc) = expected;
+            assert_eq!(
+                (identity.maker.as_str(), identity.device.as_str()),
+                (maker, device)
+            );
+            assert_eq!(identity.soc, Some((soc_maker.to_owned(), soc.to_owned())));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn names_a_pc_from_dmi() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("sys_vendor"), "QEMU\n")?;
+        fs::write(
+            root.path().join("product_name"),
+            "Standard PC (Q35 + ICH9, 2009)\n",
+        )?;
+        let identity = Identity::from_dmi(root.path()).ok_or("no identity")?;
+        assert_eq!(identity.maker, "QEMU");
+        assert_eq!(identity.device, "standard_pc__q35___ich9__2009_");
+        assert_eq!(
+            identity.model.as_deref(),
+            Some("Standard PC (Q35 + ICH9, 2009)")
+        );
+        assert_eq!(identity.soc, None);
         Ok(())
     }
 
