@@ -1,0 +1,98 @@
+From 8ea831bc13a7de7f48205bdb1268fbe06e3a29c3 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 12:50:41 +0000
+Subject: [PATCH] avcodec/v4l2m2m: queue Annex B extradata with the first
+ packet
+
+A stateful V4L2 decoder parses the parameter sets in band. The bitstream
+filter puts avcC/hvcC extradata back into the stream, but extradata that
+is already Annex B, as Android's codec config buffers are, never reaches
+the decoder, and the MediaTek decoder then gives up on the first frame.
+
+Queue such extradata in front of the first packet, and again after a
+flush.
+---
+ libavcodec/v4l2_m2m.h     |  3 +++
+ libavcodec/v4l2_m2m_dec.c | 38 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 41 insertions(+)
+
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index 7b020e2..6a6dc58 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -72,6 +72,9 @@ typedef struct V4L2m2mContext {
+ 
+     /* generate DRM frames */
+     int output_drm;
++
++    /* the Annex B extradata has gone with the first packet */
++    int extradata_sent;
+ } V4L2m2mContext;
+ 
+ typedef struct V4L2m2mPriv {
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index 16f8b5d..66aa389 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -146,6 +146,37 @@ static int v4l2_prepare_decoder(V4L2m2mContext *s)
+     return 0;
+ }
+ 
++/*
++ * A stateful decoder parses the stream's parameter sets in band. Extradata
++ * in Annex B form (as Android's codec config buffers are) is not put back
++ * into the stream by the bitstream filter, so queue it with the first packet.
++ */
++static int v4l2_prepend_extradata(AVCodecContext *avctx, AVPacket *pkt)
++{
++    const uint8_t *e = avctx->extradata;
++    AVPacket *out;
++    int ret;
++
++    if (avctx->extradata_size < 4 || e[0] || e[1] || (e[2] != 1 && (e[2] || e[3] != 1)))
++        return 0;
++    out = av_packet_alloc();
++    if (!out)
++        return AVERROR(ENOMEM);
++    ret = av_new_packet(out, avctx->extradata_size + pkt->size);
++    if (ret >= 0)
++        ret = av_packet_copy_props(out, pkt);
++    if (ret < 0) {
++        av_packet_free(&out);
++        return ret;
++    }
++    memcpy(out->data, e, avctx->extradata_size);
++    memcpy(out->data + avctx->extradata_size, pkt->data, pkt->size);
++    av_packet_unref(pkt);
++    av_packet_move_ref(pkt, out);
++    av_packet_free(&out);
++    return 0;
++}
++
+ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+@@ -161,6 +192,12 @@ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+             else if (ret != AVERROR_EOF)
+                 return ret;
+         }
++        if (s->buf_pkt.size && !s->extradata_sent) {
++            ret = v4l2_prepend_extradata(avctx, &s->buf_pkt);
++            if (ret < 0)
++                return ret;
++            s->extradata_sent = 1;
++        }
+     }
+ 
+     if (s->draining)
+@@ -291,6 +328,7 @@ static void v4l2_decode_flush(AVCodecContext *avctx)
+         av_log(avctx, AV_LOG_ERROR, "VIDIOC_DECODER_CMD start error: %d\n", errno);
+ 
+     s->draining = 0;
++    s->extradata_sent = 0;
+     output->done = 0;
+     capture->done = 0;
+ }
+-- 
+2.55.0
+

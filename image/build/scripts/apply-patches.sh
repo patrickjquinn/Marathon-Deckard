@@ -14,6 +14,7 @@ declare -A MAP=(
   [lineage-sdk]=lineage-sdk
   [frameworks_av]=frameworks/av
   [external_minigbm]=external/minigbm
+  [external_ffmpeg]=external/ffmpeg
   [external_stagefright-plugins]=external/stagefright-plugins
   [vendor_extra]=vendor/extra
   [system_memory_lmkd]=system/memory/lmkd

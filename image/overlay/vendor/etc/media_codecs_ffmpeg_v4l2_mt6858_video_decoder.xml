@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  The Jolla Phone's MT6858 VCP decoder behind c2.ffmpeg, which deckard-init
+  includes by the decoder's V4L2 card when ro.deckard.hwdecode.tiled=1.
+  Sizes are the firmware's QUERY_CAP limits; the instance limit is the stock
+  firmware's. Performance points and measured rates go here once they have
+  been measured through MediaCodec (#50).
+-->
+<Included>
+    <Decoders>
+        <MediaCodec name="c2.ffmpeg.h264.decoder" type="video/avc" update="true">
+            <Limit name="size" min="64x64" max="2560x1440" />
+            <Limit name="block-count" range="16-14400" />
+            <Limit name="bitrate" range="1-60000000" />
+            <Limit name="concurrent-instances" max="15" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.hevc.decoder" type="video/hevc" update="true">
+            <Limit name="size" min="64x64" max="2560x1440" />
+            <Limit name="block-count" range="16-14400" />
+            <Limit name="bitrate" range="1-60000000" />
+            <Limit name="concurrent-instances" max="15" />
+        </MediaCodec>
+    </Decoders>
+</Included>

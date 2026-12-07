@@ -1,0 +1,66 @@
+From 5e296b07d4bfa1409718a69d201edd31f7c7d4d3 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 13:31:53 +0000
+Subject: [PATCH 2/2] codec2: Leave room for a hardware decoder's own limits
+
+A V4L2 decoder's sizes and measured rates differ from one decoder to the
+next, and from the software decoders' ones here. Include
+media_codecs_ffmpeg_v4l2.xml after the decoders, empty in the image, for
+the device's init to fill in when a hardware decoder backs c2.ffmpeg.
+---
+ codec2/Android.mk                   | 11 ++++++++++-
+ codec2/media_codecs_ffmpeg_c2.xml   |  2 ++
+ codec2/media_codecs_ffmpeg_v4l2.xml |  4 ++++
+ 3 files changed, 16 insertions(+), 1 deletion(-)
+ create mode 100644 codec2/media_codecs_ffmpeg_v4l2.xml
+
+diff --git a/codec2/Android.mk b/codec2/Android.mk
+index 74db7fa..d0599bf 100644
+--- a/codec2/Android.mk
++++ b/codec2/Android.mk
+@@ -24,7 +24,8 @@ LOCAL_VINTF_FRAGMENTS := manifest_media_c2_ffmpeg.xml
+ LOCAL_INIT_RC := android.hardware.media.c2-ffmpeg-service.rc
+ LOCAL_REQUIRED_MODULES := \
+ 	android.hardware.media.c2-ffmpeg.policy \
+-	media_codecs_ffmpeg_c2.xml
++	media_codecs_ffmpeg_c2.xml \
++	media_codecs_ffmpeg_v4l2.xml
+ LOCAL_SRC_FILES := \
+ 	C2FFMPEGAudioDecodeComponent.cpp \
+ 	C2FFMPEGAudioDecodeInterface.cpp \
+@@ -92,3 +93,11 @@ LOCAL_HEADER_LIBRARIES := libavcodec
+ LOCAL_EXPORT_C_INCLUDE_DIRS := $(LOCAL_PATH)
+ LOCAL_EXPORT_HEADER_LIBRARY_HEADERS := libavcodec
+ include $(BUILD_HEADER_LIBRARY)
++
++include $(CLEAR_VARS)
++LOCAL_MODULE := media_codecs_ffmpeg_v4l2.xml
++LOCAL_MODULE_TAGS := optional
++LOCAL_MODULE_CLASS := ETC
++LOCAL_PROPRIETARY_MODULE := true
++LOCAL_SRC_FILES := media_codecs_ffmpeg_v4l2.xml
++include $(BUILD_PREBUILT)
+diff --git a/codec2/media_codecs_ffmpeg_c2.xml b/codec2/media_codecs_ffmpeg_c2.xml
+index 8748f45..751d3fc 100644
+--- a/codec2/media_codecs_ffmpeg_c2.xml
++++ b/codec2/media_codecs_ffmpeg_c2.xml
+@@ -209,4 +209,6 @@
+             <Feature name="low-latency" />
+         </MediaCodec>
+     </Decoders>
++    <!-- Empty unless deckard-init fills it for a hardware decoder -->
++    <Include href="media_codecs_ffmpeg_v4l2.xml" />
+ </MediaCodecs>
+diff --git a/codec2/media_codecs_ffmpeg_v4l2.xml b/codec2/media_codecs_ffmpeg_v4l2.xml
+new file mode 100644
+index 0000000..780d94f
+--- /dev/null
++++ b/codec2/media_codecs_ffmpeg_v4l2.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8" ?>
++<!-- Empty: a V4L2 decoder's measured limits are bound over this file -->
++<Included>
++</Included>
+-- 
+2.55.0
+
