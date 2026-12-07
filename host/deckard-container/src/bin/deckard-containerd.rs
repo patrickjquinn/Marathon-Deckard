@@ -7,7 +7,7 @@ use deckard_container::lxc::{ContainerManager, Lxc};
 use deckard_container::mounts::MountLayout;
 use deckard_container::network::Network;
 use deckard_container::session_config::{self, Stage};
-use deckard_container::{Result, hardware, properties};
+use deckard_container::{Result, hardware, initializer, properties};
 use deckard_container::{config, dbus};
 use deckard_host_tools::names;
 use deckard_launch::binder::{self, BinderConfig};
@@ -42,7 +42,7 @@ fn audit_production() -> Result<()> {
     }
     let base = fs::read_to_string(work.join("deckard_base.prop"))?;
     let sensors = Path::new("/usr/bin/waydroid-sensord").exists();
-    if properties::render(&base, &fields, sensors)?
+    if properties::render(&base, &fields, sensors, &initializer::hwcodecs())?
         != fs::read_to_string(work.join("deckard.prop"))?
     {
         return Err("Android properties differ from the live config".into());

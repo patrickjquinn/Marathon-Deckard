@@ -22,6 +22,7 @@ const SESSION_KEYS: &[&str] = &[
     prop!("wayland_display"),
     prop!("stub_sensors_hal"),
     "ro.sf.lcd_density",
+    "ro.deckard.hwcodecs",
 ];
 
 fn value<'a>(fields: &'a HashMap<String, String>, key: &str) -> Result<&'a str> {
@@ -42,6 +43,7 @@ pub fn render(
     base: &str,
     fields: &HashMap<String, String>,
     sensors_available: bool,
+    hwcodecs: &str,
 ) -> Result<String> {
     let base_ok = !base.is_empty() && base.len() as u64 <= MAX_BASE_BYTES && !base.contains('\0');
     crate::ensure(base_ok, "invalid base property file")?;
@@ -93,6 +95,8 @@ pub fn render(
     if density != 0 {
         let _ = writeln!(result, "ro.sf.lcd_density={density}");
     }
+    // deckard-init lists every V4L2 decoder, and fills in an empty value.
+    let _ = writeln!(result, "ro.deckard.hwcodecs={hwcodecs}");
     Ok(result)
 }
 
@@ -119,7 +123,7 @@ pub fn write(work: &Path, fields: &HashMap<String, String>, uid: u32) -> Result<
     )?;
     let base = fs::read_to_string(&base_path)?;
     let sensors = Path::new("/usr/bin/waydroid-sensord").exists();
-    let properties = render(&base, fields, sensors)?;
+    let properties = render(&base, fields, sensors, &crate::initializer::hwcodecs())?;
     let untrusted = "untrusted Android work directory";
     let directory = owned(work, untrusted)?;
     crate::ensure(
@@ -147,11 +151,14 @@ mod tests {
             ("lcd_density".into(), "254".into()),
         ]);
         let result = render(
-            "ro.hardware.egl=mesa\nro.sf.lcd_density=200\n",
+            "ro.hardware.egl=mesa\nro.sf.lcd_density=200\nro.deckard.hwcodecs=H264\n",
             &fields,
             false,
+            "none",
         )?;
         assert!(result.contains("ro.hardware.egl=mesa\n"));
+        assert_eq!(result.matches("ro.deckard.hwcodecs=").count(), 1);
+        assert!(result.contains("ro.deckard.hwcodecs=none\n"));
         assert!(result.contains("deckard.host_data_path=/home/user/data\n"));
         assert_eq!(result.matches("ro.sf.lcd_density=").count(), 1);
         assert!(result.contains("deckard.stub_sensors_hal=1\n"));
@@ -168,7 +175,7 @@ mod tests {
             ("background_start".into(), "true".into()),
             ("lcd_density".into(), "254".into()),
         ]);
-        assert!(render("ro.adb.secure=1\n", &fields, false).is_err());
+        assert!(render("ro.adb.secure=1\n", &fields, false, "none").is_err());
     }
 
     #[test]
@@ -181,7 +188,7 @@ mod tests {
             ("background_start".into(), "true".into()),
             ("lcd_density".into(), "0".into()),
         ]);
-        let result = render("ro.sf.lcd_density=254\n", &fields, false)?;
+        let result = render("ro.sf.lcd_density=254\n", &fields, false, "none")?;
         assert_eq!(result.matches("ro.sf.lcd_density=254").count(), 1);
         Ok(())
     }

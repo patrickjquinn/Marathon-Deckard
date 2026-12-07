@@ -191,6 +191,111 @@ fn memory_to_memory(path: &Path) -> bool {
     queried && caps & M2M != 0
 }
 
+/// The pixel formats a V4L2 node lists for one buffer type, as fourccs.
+#[allow(
+    unsafe_code,
+    reason = "VIDIOC_ENUM_FMT has no safe wrapper in rustix or nix"
+)]
+fn formats(node: &File, kind: u32) -> Vec<[u8; 4]> {
+    #[repr(C)]
+    struct FormatDescription {
+        index: u32,
+        kind: u32,
+        flags: u32,
+        description: [u8; 32],
+        pixel_format: u32,
+        mbus_code: u32,
+        reserved: [u32; 3],
+    }
+    const VIDIOC_ENUM_FMT: u32 = 0xc040_5602;
+    let mut found = Vec::new();
+    for index in 0..64 {
+        let mut format = FormatDescription {
+            index,
+            kind,
+            flags: 0,
+            description: [0; 32],
+            pixel_format: 0,
+            mbus_code: 0,
+            reserved: [0; 3],
+        };
+        // SAFETY: VIDIOC_ENUM_FMT reads and writes one struct v4l2_fmtdesc,
+        // which `format` is, laid out as the kernel's.
+        if unsafe { libc::ioctl(node.as_raw_fd(), VIDIOC_ENUM_FMT as _, &raw mut format) } != 0 {
+            break;
+        }
+        found.push(format.pixel_format.to_le_bytes());
+    }
+    found
+}
+
+/// The codecs a V4L2 decoder at `path` hands Android, as `ro.deckard.hwcodecs`
+/// spells them: its compressed formats, when it decodes into a format
+/// FFmpeg's V4L2 decoders can read. The MediaTek decoder writes only its
+/// block-tiled M21S, which they would take for NV12: Android must decode
+/// those streams itself.
+fn decoder_codecs(path: &Path) -> Vec<String> {
+    const OUTPUT: u32 = 2;
+    const CAPTURE: u32 = 1;
+    const MPLANE: u32 = 8;
+    let Ok(node) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    else {
+        return Vec::new();
+    };
+    let mut compressed = formats(&node, OUTPUT + MPLANE);
+    compressed.extend(formats(&node, OUTPUT));
+    let mut decoded = formats(&node, CAPTURE + MPLANE);
+    decoded.extend(formats(&node, CAPTURE));
+    codecs_from(&compressed, &decoded)
+}
+
+/// `ro.deckard.hwcodecs` for this host: the codecs of its V4L2 decoders
+/// Android can use, or `none`.
+#[must_use]
+pub fn hwcodecs() -> String {
+    let mut codecs: Vec<String> = Vec::new();
+    for entry in fs::read_dir("/dev").into_iter().flatten().flatten() {
+        let path = entry.path();
+        let video = entry.file_name().to_string_lossy().starts_with("video")
+            && entry.file_type().is_ok_and(|kind| kind.is_char_device());
+        if !video || !memory_to_memory(&path) {
+            continue;
+        }
+        for codec in decoder_codecs(&path) {
+            if !codecs.contains(&codec) {
+                codecs.push(codec);
+            }
+        }
+    }
+    if codecs.is_empty() {
+        "none".into()
+    } else {
+        codecs.concat()
+    }
+}
+
+/// Codecs, of `compressed`, that come out in one of `decoded`.
+fn codecs_from(compressed: &[[u8; 4]], decoded: &[[u8; 4]]) -> Vec<String> {
+    const CODECS: [&[u8; 4]; 7] = [
+        b"H264", b"HEVC", b"VP80", b"VP90", b"MPG2", b"MPG4", b"H263",
+    ];
+    const READABLE: [&[u8; 4]; 9] = [
+        b"NV12", b"NM12", b"NV21", b"NM21", b"YU12", b"YM12", b"NM16", b"YUYV", b"UYVY",
+    ];
+    if !decoded.iter().any(|format| READABLE.contains(&format)) {
+        return Vec::new();
+    }
+    compressed
+        .iter()
+        .filter(|format| CODECS.contains(format))
+        .map(|format| String::from_utf8_lossy(format).into_owned())
+        .collect()
+}
+
 /// The host facts the rendered files depend on.
 pub struct Host {
     /// Waydroid's name for the architecture (`deckard.cfg` `arch`).
@@ -840,6 +945,17 @@ mod tests {
             products: vec![("model", "Raspberry Pi Compute Module 5 Lite Rev 1.0".into())],
             ashmem: false,
         })
+    }
+
+    #[test]
+    fn a_decoder_counts_only_when_its_frames_are_readable() {
+        let compressed = [*b"H264", *b"S264", *b"VP90"];
+        assert_eq!(codecs_from(&compressed, &[*b"M21S"]), Vec::<String>::new());
+        assert_eq!(
+            codecs_from(&compressed, &[*b"M21S", *b"NM12"]),
+            ["H264", "VP90"]
+        );
+        assert_eq!(codecs_from(&[*b"NV12"], &[*b"H264"]), Vec::<String>::new());
     }
 
     #[test]
