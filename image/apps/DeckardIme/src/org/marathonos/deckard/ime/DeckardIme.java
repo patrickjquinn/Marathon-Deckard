@@ -29,8 +29,6 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
     private boolean editing;
     // The shell answered this show with no keyboard (a hardware keyboard).
     private boolean shellDeclined;
-    private int selStart = -1;
-    private int selEnd = -1;
     private ContentType contentType = ContentType.of(InputType.TYPE_CLASS_TEXT);
 
     @Override
@@ -113,8 +111,6 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
     @Override
     public void onStartInput(EditorInfo attribute, boolean restarting) {
         super.onStartInput(attribute, restarting);
-        selStart = attribute.initialSelStart;
-        selEnd = attribute.initialSelEnd;
         contentType = ContentType.of(attribute.inputType);
         // A raw-key connection is also Android's stand-in for windows with no
         // editor: it only counts once something asks for the keyboard.
@@ -138,8 +134,6 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
             int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd,
                 candidatesStart, candidatesEnd);
-        selStart = newSelStart;
-        selEnd = newSelEnd;
         sendState();
     }
 
@@ -174,7 +168,9 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
 
     // A replacement selects the text and types over it in one edit, so the
     // field never passes through the shorter text (Launcher's search resets
-    // itself when it goes empty).
+    // itself when it goes empty). It selects around the editor's cursor as
+    // it is now: onUpdateSelection lags fast typing, and a selection from it
+    // replaced letters before the word.
     private void commit(String text, int before, int after) {
         final InputConnection ic = getCurrentInputConnection();
         if (ic == null)
@@ -183,8 +179,11 @@ public final class DeckardIme extends InputMethodService implements Bridge.Liste
         after = Math.max(0, Math.min(after, SURROUNDING));
         ic.beginBatchEdit();
         if (before > 0 || after > 0) {
-            if (selStart >= before && selStart == selEnd)
-                ic.setSelection(selStart - before, selEnd + after);
+            final SurroundingText st = ic.getSurroundingText(before, after, 0);
+            final int start = st == null || st.getOffset() < 0 ? -1 : st.getOffset() + st.getSelectionStart();
+            final int end = st == null || st.getOffset() < 0 ? -1 : st.getOffset() + st.getSelectionEnd();
+            if (start >= before && start == end)
+                ic.setSelection(start - before, end + after);
             else
                 ic.deleteSurroundingText(before, after);
         }
