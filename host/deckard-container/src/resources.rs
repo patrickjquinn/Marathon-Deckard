@@ -59,7 +59,7 @@ impl Profile {
     }
 }
 
-fn cpu_capacities() -> Vec<u32> {
+pub(crate) fn cpu_capacities() -> Vec<u32> {
     fs::read_dir("/sys/devices/system/cpu")
         .into_iter()
         .flatten()
@@ -71,7 +71,7 @@ fn cpu_capacities() -> Vec<u32> {
 
 /// The shell's foreground boost, in percent (marathon-shell-native's
 /// cgroup.rs): above the little cores' capacity, or EAS keeps the app on them.
-fn front_boost(capacities: &[u32]) -> u32 {
+pub(crate) fn front_boost(capacities: &[u32]) -> u32 {
     match (capacities.iter().min(), capacities.iter().max()) {
         (Some(&little), Some(&big)) if little < big => (little * 100 / 1024 + 10).min(100),
         _ => 30,

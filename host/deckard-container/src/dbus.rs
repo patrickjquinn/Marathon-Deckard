@@ -204,6 +204,9 @@ struct Backend {
     /// Android is stopped but its mounts and network are still up.
     teardown_pending: bool,
     resource_profile: crate::resources::Profile,
+    /// Android's power hints, within the profile's bounds.
+    power: Arc<crate::power::Power>,
+    power_stop: Option<Arc<AtomicBool>>,
 }
 
 impl Backend {
@@ -212,7 +215,13 @@ impl Backend {
     }
 
     fn apply_resource_profile(&self) -> Result<()> {
-        self.resource_profile.apply(&self.payload_group())?;
+        let group = self.payload_group();
+        self.resource_profile.apply(&group)?;
+        let front = (self.resource_profile == crate::resources::Profile::Foreground)
+            .then(|| crate::resources::front_boost(&crate::resources::cpu_capacities()));
+        if group.is_dir() {
+            self.power.set_front(&group, front);
+        }
         Ok(())
     }
 
@@ -325,6 +334,7 @@ impl Backend {
         }
         crate::pressure::quiet(self.payload_group());
         self.start_hardware();
+        self.serve_power(fields);
         match self.manager.lxc.pid() {
             Ok(pid) => self.lan = Some(Relay::start(self.manager.network.clone(), pid)),
             Err(error) => eprintln!("deckard-containerd: local network relay: {error}"),
@@ -337,9 +347,28 @@ impl Backend {
         self.finish_stop()
     }
 
+    /// Takes Android's power hints on `<Android data>/deckard/power.sock`.
+    fn serve_power(&mut self, fields: &HashMap<String, String>) {
+        let Some(data) = fields.get("deckard_data") else {
+            return;
+        };
+        let dir = Path::new(data).join("deckard");
+        if !dir.is_dir() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.power.serve(dir.join("power.sock"), Arc::clone(&stop));
+        if let Some(old) = self.power_stop.replace(stop) {
+            old.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Stops Android, leaving its mounts and network to [`Self::finish_stop`].
     fn halt(&mut self) -> Result<()> {
         if let Some(stop) = self.hardware_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(stop) = self.power_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
         if let Some(lan) = self.lan.take() {
@@ -466,6 +495,10 @@ impl ContainerService {
             suspend_stops: false,
             teardown_pending: false,
             resource_profile: crate::resources::Profile::Background,
+            power: crate::power::Power::load(crate::resources::front_boost(
+                &crate::resources::cpu_capacities(),
+            )),
+            power_stop: None,
         };
         let state = ServiceState {
             backend,
