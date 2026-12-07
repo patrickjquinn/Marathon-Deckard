@@ -34,13 +34,19 @@ pinner.pin_webview_size=0
 # apps match on). The description keeps what it says about the build.
 ro.build.user=build-user
 ro.build.host=build-host
-ro.build.description=lineage_deckard_arm64_only-userdebug 16 BP4A.251205.006 eng.build test-keys
+ro.build.description=lineage_deckard_arm64_only-userdebug 16 BP4A.251205.006 eng.build release-keys
 # The phone as itself: deckard-containerd names the maker, board and SoC
 # from the device tree (ro.product.deckard.*, ro.product.board,
 # ro.board.platform, ro.soc.*) and the fingerprint from this template, in
 # place of the image's, which is the Pixel Tablet's. The build is what it is:
-# a userdebug build signed with test keys.
-deckard.build.fingerprint={brand}/lineage_deckard_arm64_only/{device}:16/BP4A.251205.006/1793176546:userdebug/test-keys
+# a userdebug build, signed with Marathon's release keys
+# (image/build/resign/resign-images.sh).
+deckard.build.fingerprint={brand}/lineage_deckard_arm64_only/{device}:16/BP4A.251205.006/1793176546:userdebug/release-keys
+ro.build.tags=release-keys
+ro.system.build.tags=release-keys
+ro.system_ext.build.tags=release-keys
+ro.vendor.build.tags=release-keys
+ro.odm.build.tags=release-keys
 # Deckard's HALs by their own names, now that the board is the phone's.
 ro.hardware.audio.primary=deckard
 ro.hardware.gatekeeper=deckard

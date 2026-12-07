@@ -35,6 +35,25 @@ The arm64-host patch set started from
 6. Build: `scripts/build.sh <tree> <log> nothing`, then
    `scripts/build.sh <tree> <log> systemimage vendorimage`.
 
+## Release signing
+
+Images that reach phones are user builds signed with Marathon's own keys,
+not userdebug builds with AOSP's public test keys, whose platform key lets
+anyone sign an app as the system.
+
+1. Keys: Marathon's Android release keys live outside the tree, under
+   `~/.marathon-secrets/deckard/android-release-keys`, never committed:
+   releasekey, platform, shared, media, networkstack, sdk_sandbox, bluetooth
+   and nfc (`.pk8` and `.x509.pem`), and for each APEX a container
+   certificate and an AVB payload key (`<apex>.pem`).
+2. Build: `LUNCH=lineage_deckard_arm64_only-bp4a-user scripts/build.sh
+   <tree> <log> target-files-package`.
+3. Sign: `scripts/sign.sh <tree> <keys> <out>` signs every APK and APEX,
+   rebuilds the images from the signed target files, and leaves
+   `system.img` and `vendor.img` in `<out>`.
+4. `image/deckard.prop`'s `ro.build.description` and
+   `deckard.build.fingerprint` then say `user` and `release-keys`.
+
 ## Toolchains
 
 | Tool | Tree asks for | Used on arm64 | Source |
