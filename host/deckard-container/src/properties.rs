@@ -145,15 +145,22 @@ fn display_name(prefix: &str) -> String {
     }
 }
 
-/// The kernel command line Android reads: the host's, plus the boot
-/// parameters an Android bootloader would add. `androidboot.hardware` (the
-/// SoC) is what sets `ro.hardware`; no property file can.
+/// The kernel command line Android reads: the boot parameters an Android
+/// bootloader would pass, and nothing else of the host's (its root device,
+/// image paths and UUIDs stay out of Android). `androidboot.hardware`, the
+/// SoC, is what sets `ro.hardware`; no property file can.
 #[must_use]
 pub fn android_cmdline(host: &str, identity: Option<&Identity>) -> String {
-    let mut line = host.trim().to_owned();
+    let mut words: Vec<String> = host
+        .split_whitespace()
+        .filter(|word| word.starts_with("androidboot."))
+        .map(str::to_owned)
+        .collect();
     if let Some((_, soc)) = identity.and_then(|identity| identity.soc.as_ref()) {
-        let _ = write!(line, " androidboot.hardware={soc}");
+        words.retain(|word| !word.starts_with("androidboot.hardware="));
+        words.push(format!("androidboot.hardware={soc}"));
     }
+    let mut line = words.join(" ");
     line.push('\n');
     line
 }
@@ -465,17 +472,21 @@ mod tests {
     }
 
     #[test]
-    fn adds_the_soc_to_the_hosts_command_line() {
+    fn android_sees_only_boot_parameters() {
         let identity = Identity {
             maker: "Jolla".into(),
             device: "jp2601".into(),
             model: None,
             soc: Some(("MediaTek".into(), "mt6858".into())),
         };
+        let host = "initrd=\\jp2601-boot\\initramfs pmos_root_uuid=a0195c72 console=tty0\n";
         assert_eq!(
-            android_cmdline("console=tty0 panic=30\n", Some(&identity)),
-            "console=tty0 panic=30 androidboot.hardware=mt6858\n"
+            android_cmdline(host, Some(&identity)),
+            "androidboot.hardware=mt6858\n"
         );
-        assert_eq!(android_cmdline("quiet\n", None), "quiet\n");
+        assert_eq!(
+            android_cmdline("quiet androidboot.serialno=1 root=/dev/sda", None),
+            "androidboot.serialno=1\n"
+        );
     }
 }
