@@ -1,0 +1,221 @@
+From 6c8a15a54ea727227f247381ebe231ae93f7ef2b Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 13:05:48 +0000
+Subject: [PATCH] deckard-init: Advertise a V4L2 decoder only for formats
+ c2.ffmpeg can read
+
+ro.deckard.hwcodecs listed every coded format a V4L2 M2M device took on
+OUTPUT, whatever it decodes into. The Jolla Phone's decoder (MT6858)
+writes only MediaTek's tiled MT21S, which c2.ffmpeg cannot read, so
+H.264 and HEVC went to the hardware decoder and every video stayed
+black.
+
+Set each coded format up on a fresh instance and list it only when
+CAPTURE then offers linear NV12, which c2.ffmpeg reads. A device with
+none (the Jolla, the Q25) lists nothing, and c2.ffmpeg decodes in
+software. MediaTek's tiled formats count only with
+ro.deckard.hwdecode.tiled=1, for the c2.ffmpeg that untiles them.
+---
+ deckard-init/hwcodecs-v4l2.cpp | 162 ++++++++++++++++++++++-----------
+ 1 file changed, 111 insertions(+), 51 deletions(-)
+
+diff --git a/deckard-init/hwcodecs-v4l2.cpp b/deckard-init/hwcodecs-v4l2.cpp
+index 0074c58..5def414 100644
+--- a/deckard-init/hwcodecs-v4l2.cpp
++++ b/deckard-init/hwcodecs-v4l2.cpp
+@@ -14,81 +14,141 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <sys/ioctl.h>
++#include <android-base/properties.h>
+ 
+ #include "log.h"
+ #include "hwcodecs.h"
+ 
+-void HWCodecs::getHWCodecListV4L2() {
+-    std::string videoDevice;
++#ifndef V4L2_PIX_FMT_MM21
++#define V4L2_PIX_FMT_MM21 v4l2_fourcc('M', 'M', '2', '1')
++#endif
+ 
+-    struct v4l2_capability cap;
+-    struct v4l2_fmtdesc    fmt;
++#ifndef V4L2_PIX_FMT_MT21S
++#define V4L2_PIX_FMT_MT21S v4l2_fourcc('M', '2', '1', 'S')
++#endif
+ 
+-    int fd, ret;
++namespace {
++
++// Coded formats c2.ffmpeg decodes through a stateful V4L2 decoder
++constexpr uint32_t kCodedFormats[] = {
++    V4L2_PIX_FMT_MPEG2,
++    V4L2_PIX_FMT_MPEG4,
++    V4L2_PIX_FMT_H263,
++    V4L2_PIX_FMT_H264,
++    V4L2_PIX_FMT_HEVC,
++    V4L2_PIX_FMT_VP8,
++    V4L2_PIX_FMT_VP9,
++};
++
++// Frame formats c2.ffmpeg reads from a decoder
++constexpr uint32_t kFrameFormats[] = {
++    V4L2_PIX_FMT_NV12,
++};
++
++// MediaTek's tiled layouts, which only a c2.ffmpeg that untiles them reads:
++// off until that path is proven (ro.deckard.hwdecode.tiled=1)
++constexpr uint32_t kTiledFrameFormats[] = {
++    V4L2_PIX_FMT_MM21,
++    V4L2_PIX_FMT_MT21S,
++};
++
++std::string fourcc(uint32_t f) {
++    return std::string(reinterpret_cast<const char *>(&f), 4);
++}
+ 
+-    for (const auto &entry : std::filesystem::directory_iterator("/dev")) {
+-        videoDevice = entry.path().filename().string();
++template <typename T>
++bool contains(const T &list, uint32_t v) {
++    return std::find(std::begin(list), std::end(list), v) != std::end(list);
++}
++
++// Whether the decoder, set up for one coded format, writes a frame format
++// c2.ffmpeg can copy out
++bool decodesToUsableFormat(int fd, uint32_t outType, uint32_t capType, uint32_t coded,
++                           const std::string &device) {
++    struct v4l2_format fmt = {};
++    fmt.type = outType;
++    if (V4L2_TYPE_IS_MULTIPLANAR(outType)) {
++        fmt.fmt.pix_mp.pixelformat = coded;
++        fmt.fmt.pix_mp.width = 1280;
++        fmt.fmt.pix_mp.height = 720;
++        fmt.fmt.pix_mp.num_planes = 1;
++    } else {
++        fmt.fmt.pix.pixelformat = coded;
++        fmt.fmt.pix.width = 1280;
++        fmt.fmt.pix.height = 720;
++    }
++    // CAPTURE offers what the decoder writes for this coded format
++    if (ioctl(fd, VIDIOC_S_FMT, &fmt) != 0) {
++        Log::warn("{}: cannot set up {}: {}", device, fourcc(coded), strerror(errno));
++        return false;
++    }
++
++    const bool tiled = android::base::GetBoolProperty("ro.deckard.hwdecode.tiled", false);
++    struct v4l2_fmtdesc desc = {};
++    desc.type = capType;
++    for (desc.index = 0; ioctl(fd, VIDIOC_ENUM_FMT, &desc) == 0; desc.index++) {
++        if (contains(kFrameFormats, desc.pixelformat) ||
++                (tiled && contains(kTiledFrameFormats, desc.pixelformat))) {
++            Log::info("{}: {} decodes to {}", device, fourcc(coded), fourcc(desc.pixelformat));
++            return true;
++        }
++    }
++    Log::info("{}: {} decodes to no frame format c2.ffmpeg reads", device, fourcc(coded));
++    return false;
++}
++
++}  // namespace
+ 
+-        if (!videoDevice.starts_with("video")) continue;
++void HWCodecs::getHWCodecListV4L2() {
++    for (const auto &entry : std::filesystem::directory_iterator("/dev")) {
++        const std::string device = entry.path().filename().string();
++        struct v4l2_capability cap = {};
++        int fd;
+ 
+-        Log::info("Open V4L2 device {}", videoDevice);
++        if (!device.starts_with("video")) continue;
+ 
+-        if ((fd = open(entry.path().c_str(), O_RDONLY | O_CLOEXEC)) == -1) {
+-            Log::warn("Failed to open V4L2 device {}: {}", videoDevice, strerror(errno));
++        if ((fd = open(entry.path().c_str(), O_RDWR | O_CLOEXEC)) == -1) {
++            Log::warn("Failed to open V4L2 device {}: {}", device, strerror(errno));
+             continue;
+         }
+ 
+         if (ioctl(fd, VIDIOC_QUERYCAP, &cap) != 0) {
+-            Log::warn("ioctl(VIDIOC_QUERYCAP) failed for {}: {}", videoDevice, strerror(errno));
++            Log::warn("ioctl(VIDIOC_QUERYCAP) failed for {}: {}", device, strerror(errno));
+             close(fd);
+             continue;
+         }
+ 
+-        if (!(cap.capabilities & (V4L2_CAP_VIDEO_M2M | V4L2_CAP_VIDEO_M2M_MPLANE))) {
++        const uint32_t caps = (cap.capabilities & V4L2_CAP_DEVICE_CAPS) ? cap.device_caps : cap.capabilities;
++        if (!(caps & (V4L2_CAP_VIDEO_M2M | V4L2_CAP_VIDEO_M2M_MPLANE))) {
+             close(fd);
+             continue;
+         }
+ 
+-        Log::info("V4L2 M2M device found");
+-
+-        // Query for supported codecs
+-        fmt.index = 0;
+-        fmt.type  = (cap.capabilities & V4L2_CAP_VIDEO_M2M_MPLANE) ? V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE : V4L2_BUF_TYPE_VIDEO_OUTPUT;
++        const bool mplane = caps & V4L2_CAP_VIDEO_M2M_MPLANE;
++        const uint32_t outType = mplane ? V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE : V4L2_BUF_TYPE_VIDEO_OUTPUT;
++        const uint32_t capType = mplane ? V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE : V4L2_BUF_TYPE_VIDEO_CAPTURE;
++        Log::info("V4L2 M2M device {}: {}", device, reinterpret_cast<const char *>(cap.card));
++
++        // A decoder takes coded formats on OUTPUT; an encoder takes frames
++        std::vector<uint32_t> coded;
++        struct v4l2_fmtdesc desc = {};
++        desc.type = outType;
++        for (desc.index = 0; ioctl(fd, VIDIOC_ENUM_FMT, &desc) == 0; desc.index++) {
++            if (contains(kCodedFormats, desc.pixelformat))
++                coded.push_back(desc.pixelformat);
++        }
++        close(fd);
+ 
+-        do {
+-            if ((ret = ioctl(fd, VIDIOC_ENUM_FMT, &fmt)) == -1 && errno == EINVAL) {
+-                break;
+-            } else if (ret == -1) {
+-                Log::warn("ioctl(VIDIOC_ENUM_FMT) failed for {}: {}", videoDevice, strerror(errno));
++        for (uint32_t f : coded) {
++            if (contains(availHWCodecs, f))
+                 continue;
+-            }
+-
+-            switch (fmt.pixelformat) {
+-                case V4L2_PIX_FMT_MPEG2:
+-                case V4L2_PIX_FMT_MPEG2_SLICE:
+-                case V4L2_PIX_FMT_MPEG4:
+-                case V4L2_PIX_FMT_H263:
+-                case V4L2_PIX_FMT_H264:
+-                case V4L2_PIX_FMT_H264_SLICE:
+-                case V4L2_PIX_FMT_HEVC:
+-                case V4L2_PIX_FMT_HEVC_SLICE:
+-                case V4L2_PIX_FMT_VP8:
+-                case V4L2_PIX_FMT_VP8_FRAME:
+-                case V4L2_PIX_FMT_VP9:
+-                case V4L2_PIX_FMT_VP9_FRAME:
+-                case V4L2_PIX_FMT_AV1_FRAME:
+-                    break;
+-                default:
+-                    continue;
+-            }
+-
+-
+-            if (std::find(this->availHWCodecs.begin(), this->availHWCodecs.end(), fmt.pixelformat) == this->availHWCodecs.end()) {
+-                this->availHWCodecs.emplace_back(fmt.pixelformat);
+-            }
+-        } while (++fmt.index);
+-
+-        close(fd);
++            // A fresh instance for each format: S_FMT sets the instance up
++            if ((fd = open(entry.path().c_str(), O_RDWR | O_CLOEXEC)) == -1)
++                continue;
++            if (decodesToUsableFormat(fd, outType, capType, f, device))
++                availHWCodecs.emplace_back(f);
++            close(fd);
++        }
+     }
+ }
+ #endif
+-- 
+2.55.0
+
