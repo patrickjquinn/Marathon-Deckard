@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Mon, 7 Dec 2026 10:24:55 +0000
+Subject: [PATCH] device: Report the image's own fingerprint
+
+The image claimed a Google device's build: a Pixel Tablet's (a Chromecast's
+on TV builds). Without BUILD_FINGERPRINT the build derives its own,
+brand/product/device:release/id/incremental:type/tags, and Deckard's host
+puts the phone's maker and device into it.
+---
+ device.mk | 4 ----
+ 1 file changed, 4 deletions(-)
+
+diff --git a/device.mk b/device.mk
+index 879ff53..9b0bd2d 100644
+--- a/device.mk
++++ b/device.mk
+@@ -348,8 +348,6 @@ PRODUCT_DEXPREOPT_SPEED_APPS += \
+ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/configs/Generic_ATV.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/Generic_ATV.kl
+ 
+-# Fingerprint spoof for GApps
+-BUILD_FINGERPRINT := google/sabrina_prod_stable/sabrina:12/STTE.240615.007/12033466:user/release-keys
+ else
+ # SystemUI and Settings with their profiles, not fully compiled: SystemUI's
+ # speed odex alone was 58 MiB of its memory. dalvik.vm.systemuicompilerfilter
+@@ -357,6 +355,4 @@ else
+ PRODUCT_PROPERTY_OVERRIDES += \
+     dalvik.vm.systemuicompilerfilter=speed-profile
+ 
+-# Fingerprint spoof for GApps
+-BUILD_FINGERPRINT := google/tangorpro/tangorpro:16/BP4A.260205.001/14624666:user/release-keys
+ endif
+-- 
+2.55.0
+

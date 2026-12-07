@@ -1,4 +1,4 @@
-lxc.uts.name = @NAME@
+lxc.uts.name = localhost
 
 lxc.apparmor.profile = unconfined
 lxc.seccomp.profile = @LXC@/deckard.seccomp
@@ -11,7 +11,7 @@ lxc.net.0.type = veth
 lxc.net.0.flags = up
 lxc.net.0.link = @BRIDGE@
 lxc.net.0.name = eth0
-lxc.net.0.hwaddr = 00:16:3e:f9:d3:03
+lxc.net.0.hwaddr = 02:16:3e:f9:d3:03
 lxc.net.0.mtu = 1500
 
 lxc.pty.max = 10

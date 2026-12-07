@@ -35,7 +35,17 @@ pinner.pin_webview_size=0
 ro.build.user=build-user
 ro.build.host=build-host
 ro.build.description=lineage_deckard_arm64_only-userdebug 16 BP4A.251205.006 eng.build test-keys
-# The hardware by Deckard's name, as ro.board.platform has it: "unknown" and
-# an empty board are what emulators report.
-ro.hardware=deckard
-ro.product.board=deckard
+# The phone as itself: deckard-containerd names the maker, board and SoC
+# from the device tree (ro.product.deckard.*, ro.product.board,
+# ro.board.platform, ro.soc.*) and the fingerprint from this template, in
+# place of the image's, which is the Pixel Tablet's. The build is what it is:
+# a userdebug build signed with test keys.
+deckard.build.fingerprint={brand}/lineage_deckard_arm64_only/{device}:16/BP4A.251205.006/1793176546:userdebug/test-keys
+# Deckard's HALs by their own names, now that the board is the phone's.
+ro.hardware.audio.primary=deckard
+ro.hardware.gatekeeper=deckard
+ro.hardware.memtrack=deckard
+# Android's partitions are not verified at boot and the bootloader is open.
+ro.boot.verifiedbootstate=orange
+ro.boot.flash.locked=0
+ro.boot.vbmeta.device_state=unlocked
