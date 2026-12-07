@@ -26,6 +26,9 @@ final class GoogleServices {
     private static final Uri GCM = Uri.parse("content://com.google.android.gms.microg.settings/gcm");
     private static final String ENABLE_GCM = "gcm_enable_mcs_service";
     private static final String ACCOUNT_TYPE = "com.google";
+    /** microG's push heartbeat per network kind, in minutes; 0 lets microG pick. */
+    private static final String[] HEARTBEATS = {"gcm_network_mobile", "gcm_network_wifi", "gcm_network_other"};
+    private static final int HEARTBEAT_MINUTES = 4;
 
     private GoogleServices() {}
 
@@ -40,6 +43,30 @@ final class GoogleServices {
                     "android.permission.ACCESS_BACKGROUND_LOCATION", PackageManager.FLAG_PERMISSION_WHITELIST_SYSTEM);
         } catch (RuntimeException e) {
             // Not installed, or not ours to allowlist.
+        }
+    }
+
+    /**
+     * microG learns its push heartbeat up to 15 minutes, and shortens it only
+     * when a ping goes unanswered. A NAT or Wi-Fi path that forgets an idle
+     * connection sooner (often 5 to 7 minutes) answers the next ping with a
+     * reset instead: microG reconnects without learning, and pushes wait for
+     * that ping, up to 15 minutes. A 4-minute heartbeat wherever microG would
+     * pick its own keeps the path open; a value set in microG stays.
+     */
+    static void heartbeat(Context c) {
+        ContentValues v = new ContentValues();
+        try (Cursor cursor = c.getContentResolver().query(GCM, HEARTBEATS, null, null, null)) {
+            if (cursor == null || !cursor.moveToFirst())
+                return;
+            for (int i = 0; i < HEARTBEATS.length; i++) {
+                if (cursor.getInt(i) == 0)
+                    v.put(HEARTBEATS[i], HEARTBEAT_MINUTES);
+            }
+            if (v.size() > 0)
+                c.getContentResolver().update(GCM, v, null, null);
+        } catch (RuntimeException e) {
+            // microG isn't installed or is disabled.
         }
     }
 
