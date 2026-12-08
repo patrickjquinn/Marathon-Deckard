@@ -251,6 +251,16 @@ impl Host {
     }
 }
 
+/// `config_nodes` for `host`: its [`node_entries`] as LXC mount entries.
+#[must_use]
+pub fn render_nodes(host: &Host, work: &Path) -> String {
+    let mut text = String::new();
+    for entry in node_entries(host, work) {
+        let _ = writeln!(text, "lxc.mount.entry = {entry} 0 0");
+    }
+    text
+}
+
 /// The mount entries `config_nodes` holds for `host`, from [`NODES`]: device
 /// nodes, `/dev` mounts and the work directory's binds.
 #[must_use]
@@ -359,11 +369,7 @@ impl Init<'_> {
     }
 
     fn render_nodes(&self) -> String {
-        let mut text = String::new();
-        for entry in node_entries(&self.host, &self.instance.work) {
-            let _ = writeln!(text, "lxc.mount.entry = {entry} 0 0");
-        }
-        text
+        render_nodes(&self.host, &self.instance.work)
     }
 
     fn render_config(&self, existing: &str) -> Result<String> {
