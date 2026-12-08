@@ -1,0 +1,113 @@
+--- a/com/android/nfc/ScreenStateHelper.smali
++++ b/com/android/nfc/ScreenStateHelper.smali
+@@ -246,10 +246,91 @@
+ .end method
+ 
+ 
++# Deckard: Marathon's screen and lock state from deckard.nfc.screen, which
++# deckard-watch sets; 0 while it is unset.
++.method static deckardScreenState()I
++    .registers 3
++
++    const-string v0, "deckard.nfc.screen"
++
++    const-string v1, ""
++
++    invoke-static {v0, v1}, Landroid/os/SystemProperties;->get(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
++
++    move-result-object v0
++
++    const-string v1, "off-unlocked"
++
++    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++
++    move-result v1
++
++    if-eqz v1, :not_off_unlocked
++
++    const/4 v0, 0x1
++
++    return v0
++
++    :not_off_unlocked
++    const-string v1, "off-locked"
++
++    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++
++    move-result v1
++
++    if-eqz v1, :not_off_locked
++
++    const/4 v0, 0x2
++
++    return v0
++
++    :not_off_locked
++    const-string v1, "on-locked"
++
++    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++
++    move-result v1
++
++    if-eqz v1, :not_on_locked
++
++    const/4 v0, 0x4
++
++    return v0
++
++    :not_on_locked
++    const-string v1, "on-unlocked"
++
++    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++
++    move-result v1
++
++    if-eqz v1, :unset
++
++    const/16 v0, 0x8
++
++    return v0
++
++    :unset
++    const/4 v0, 0x0
++
++    return v0
++.end method
++
++
+ # virtual methods
+ .method checkScreenState(Z)I
+     .registers 3
+ 
++    invoke-static {}, Lcom/android/nfc/ScreenStateHelper;->deckardScreenState()I
++
++    move-result v0
++
++    if-eqz v0, :android_state
++
++    return v0
++
++    :android_state
++
+     .line 64
+     iget-object v0, p0, Lcom/android/nfc/ScreenStateHelper;->mPowerManager:Landroid/os/PowerManager;
+ 
+@@ -314,7 +395,17 @@
+ .end method
+ 
+ .method checkScreenStateProvisionMode()I
+-    .registers 1
++    .registers 2
++
++    invoke-static {}, Lcom/android/nfc/ScreenStateHelper;->deckardScreenState()I
++
++    move-result v0
++
++    if-eqz v0, :android_state
++
++    return v0
++
++    :android_state
+ 
+     .line 78
+     iget-object p0, p0, Lcom/android/nfc/ScreenStateHelper;->mPowerManager:Landroid/os/PowerManager;

@@ -46,7 +46,9 @@ impl Stage {
         self.root.join("pulse-native")
     }
 
-    fn data(&self) -> PathBuf {
+    /// Where Android's data directory is bound for this session.
+    #[must_use]
+    pub fn data(&self) -> PathBuf {
         self.root.join("data")
     }
 

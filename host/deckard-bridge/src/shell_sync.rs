@@ -1,7 +1,8 @@
 //! Marathon state mirrored into Android's `/data/deckard`, where its
 //! deckard-watch service applies it: the ambience palette (empty when
 //! Settings switches Android's theming off), Android's display power,
-//! which Android's own Doze follows, and the NFC switch.
+//! which Android's own Doze follows, the NFC switch, and Marathon's screen
+//! and lock state for Android's NFC.
 
 use std::collections::HashMap;
 use std::fs;
@@ -318,6 +319,47 @@ pub fn sync_palette(bus: &Connection, path: &Path) -> zbus::Result<()> {
     let (bus, path) = (bus.clone(), path.to_owned());
     crate::follow(&bus.clone(), rules, move || refresh_palette(&bus, &path))?;
     Ok(())
+}
+
+/// Marathon's screen and lock state as Android's NFC names it: Android's
+/// own display is off whenever no Android app is in front, so its NFC takes
+/// the phone's real state from here instead.
+#[must_use]
+pub fn nfc_screen(screen_on: bool, locked: bool) -> &'static str {
+    match (screen_on, locked) {
+        (false, true) => "off-locked",
+        (false, false) => "off-unlocked",
+        (true, true) => "on-locked",
+        (true, false) => "on-unlocked",
+    }
+}
+
+/// Writes Marathon's screen and lock state ([`nfc_screen`]) to `path` with
+/// each of Power1's state changes, which the Shell sends on every screen,
+/// lock and battery change. A Shell that does not say whether it is locked
+/// counts as locked.
+///
+/// # Errors
+/// Returns the D-Bus error that prevented the subscription.
+pub fn sync_screen(bus: &Connection, path: &Path) -> zbus::Result<()> {
+    let rule = crate::signals(SHELL_BUS_NAME, POWER_PATH, POWER_INTERFACE)?;
+    let rule = rule.member("StateChanged").build()?;
+    let path = path.to_owned();
+    crate::relay(bus, rule, 8, move |signal| {
+        let Ok(state) = signal.body().deserialize::<State>() else {
+            return true;
+        };
+        let flag = |name: &str| state.get(name).and_then(|value| bool::try_from(value).ok());
+        if let Some(dozing) = flag("dozing") {
+            let screen = nfc_screen(!dozing, flag("locked").unwrap_or(true));
+            write(
+                &path,
+                &format!("{screen}\n"),
+                &format!("Android NFC screen {screen}"),
+            );
+        }
+        true
+    })
 }
 
 /// Writes Marathon's NFC switch, `on` or `off`, to `path` for Android's NFC

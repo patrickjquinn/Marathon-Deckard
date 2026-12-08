@@ -63,9 +63,7 @@ pub fn write(instance: &Path, userns: bool) -> Result<PathBuf> {
         .parent()
         .and_then(Path::parent)
         .ok_or("LXC instance outside a work directory")?;
-    let host = Host::probe()?;
-    crate::features::write(&work.join("host-permissions"), &host.devices)?;
-    let entries = initializer::node_entries(&host, work);
+    let entries = initializer::node_entries(&Host::probe()?, work);
     let bound = device_nodes(&entries, host_node);
     let mut text = render(&bound, &attached_loops(Path::new("/sys/block"))?);
     if userns {

@@ -139,3 +139,11 @@ fn android_display_follows_the_screen_and_the_front_app() -> TestResult {
     assert_eq!(read(), "idle\n");
     Ok(())
 }
+
+#[test]
+fn android_nfc_hears_the_phones_screen_and_lock() {
+    assert_eq!(shell_sync::nfc_screen(false, true), "off-locked");
+    assert_eq!(shell_sync::nfc_screen(false, false), "off-unlocked");
+    assert_eq!(shell_sync::nfc_screen(true, true), "on-locked");
+    assert_eq!(shell_sync::nfc_screen(true, false), "on-unlocked");
+}

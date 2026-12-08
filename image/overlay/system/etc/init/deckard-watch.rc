@@ -1,6 +1,7 @@
 # Host state deckardd writes into /data/deckard: the palette for Marathon's
 # ambience (applied as a fabricated overlay), Android's display power,
-# which Android's own Doze follows, and Marathon's NFC switch. /data/deckard/booted tells
+# which Android's own Doze follows, Marathon's NFC switch, and its screen
+# and lock state for Android's NFC. /data/deckard/booted tells
 # deckardd's boot watchdog that this boot completed.
 service deckard-watch /system/bin/inotifyd /system/bin/deckard-watch /data/deckard:wy
     class main
@@ -17,11 +18,27 @@ on property:sys.boot_completed=1
     exec_background - system system -- /system/bin/deckard-watch m /data/deckard palette
     exec_background - system system -- /system/bin/deckard-watch boot /data/deckard display
     exec_background - system system -- /system/bin/deckard-watch boot /data/deckard nfc
+    exec_background - system system -- /system/bin/deckard-watch boot /data/deckard screen
     start deckard-watch
 
 # Compiles apps after their first sessions (deckard-dexopt): pm compile
 # takes root or shell.
 service deckard-dexopt /system/bin/deckard-dexopt
+    class main
+    user shell
+    group shell
+    oneshot
+    disabled
+
+# Marathon's NFC switch (deckard-watch): cmd nfc takes shell or root.
+service deckard-nfc-on /system/bin/cmd nfc enable-nfc
+    class main
+    user shell
+    group shell
+    oneshot
+    disabled
+
+service deckard-nfc-off /system/bin/cmd nfc disable-nfc
     class main
     user shell
     group shell

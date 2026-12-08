@@ -315,6 +315,19 @@ Asleep, SurfaceFlinger powers the display off and stops vsync, apps stop, and
 Android's Doze can start; microG's push stays up (it is on deviceidle's
 allowlists, docs/microg.md).
 
+## Android's NFC screen state
+
+Not a socket message. deckard-bridge writes `/data/deckard/screen` with each
+`Power1.StateChanged`: `off-locked`, `off-unlocked`, `on-locked` or
+`on-unlocked`, from its `dozing` and `locked` (a Shell without `locked` counts
+as locked). deckard-watch sets `deckard.nfc.screen` to it and sends
+`SCREEN_ON` to com.android.nfc alone, whose patched `ScreenStateHelper`
+(`image/nfc`) reads the property before Android's own display and keyguard.
+Android's display sleeps whenever no Android app is in front, so without this
+its NFC would never poll on Marathon's home or lock screen. Android reads tags
+only `on-unlocked`; card emulation follows each service's own screen and
+unlock requirements.
+
 ## Ambience palette
 
 Not a socket message. deckard-bridge writes `/data/deckard/palette`

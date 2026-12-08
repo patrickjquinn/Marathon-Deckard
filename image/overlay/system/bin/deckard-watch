@@ -27,8 +27,17 @@ nfc)
 	/system/bin/pm has-feature android.hardware.nfc >/dev/null || exit 0
 	/system/bin/pm enable com.android.nfc >/dev/null
 	case "$(cat /data/deckard/nfc)" in
-	on) exec /system/bin/svc nfc enable ;;
-	off) exec /system/bin/svc nfc disable ;;
+	# cmd nfc takes shell or root (deckard-nfc-on, deckard-nfc-off).
+	on) exec /system/bin/setprop ctl.start deckard-nfc-on ;;
+	off) exec /system/bin/setprop ctl.start deckard-nfc-off ;;
 	esac
+	;;
+screen)
+	# Marathon's screen and lock state for Android's NFC (patched
+	# ScreenStateHelper), whose own display sleeps whenever no Android app
+	# is in front; a screen broadcast makes NfcService read it again.
+	/system/bin/setprop deckard.nfc.screen "$(cat /data/deckard/screen)"
+	/system/bin/pm has-feature android.hardware.nfc >/dev/null || exit 0
+	exec /system/bin/am broadcast -a android.intent.action.SCREEN_ON -p com.android.nfc >/dev/null
 	;;
 esac
