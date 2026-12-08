@@ -102,10 +102,10 @@ those that needed changes for 23.2.
 | system/core | ueventd coldboot reads uevent files instead of writing them | new |
 | system/sepolicy | getopt() results in an int (char is unsigned on arm64) | DGX |
 | vendor/extra/init | waydroid-init detects Halium by a populated /vendor_extra | new |
-| vendor/extra/init | deckard-init lists a V4L2 decoder's codecs only when it decodes to linear NV12, which c2.ffmpeg reads (MediaTek's tiled formats only with ro.deckard.hwdecode.tiled=1) | new |
-| vendor/extra/init | with ro.deckard.hwdecode.tiled=1, deckard-init fills c2.ffmpeg's media_codecs_ffmpeg_v4l2.xml: software flags and the decoder's limits | new |
+| vendor/extra/init | deckard-init lists a V4L2 decoder's codecs only when it decodes to linear NV12, which c2.ffmpeg reads (MediaTek's tiled formats only for a decoder the image has measured capabilities for) | new |
+| vendor/extra/init | deckard-init fills c2.ffmpeg's media_codecs_ffmpeg_v4l2.xml (world-readable): software flags and the decoder's limits | new |
 | external/ffmpeg | v4l2m2m hands out DRM PRIME frames (LibreELEC's FFmpeg 7.1 set, Lukas Rusak), tiled MediaTek frames among them; Annex B extradata goes with the first packet; the arm64 config builds the DRM hwcontext | LibreELEC, new |
-| external/stagefright-plugins | with ro.deckard.hwdecode.tiled=1, c2.ffmpeg copies a V4L2 decoder's DRM PRIME frames out of its buffers, untiling them; a V4L2 decoder that won't open falls back to software; room for a hardware decoder's limits | new |
+| external/stagefright-plugins | c2.ffmpeg copies a V4L2 decoder's DRM PRIME frames out of its buffers, untiling them, with their timestamps; a V4L2 decoder that won't open falls back to software; room for a hardware decoder's limits | new |
 | vendor/lineage | build-manifest.xml runs repo with the host python3 on arm64 | new |
 
 Not taken from the DGX set: vendor/lineage kernel host tools (Waydroid

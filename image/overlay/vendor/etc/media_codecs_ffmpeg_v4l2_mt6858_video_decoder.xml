@@ -1,24 +1,35 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
   The Jolla Phone's MT6858 VCP decoder behind c2.ffmpeg, which deckard-init
-  includes by the decoder's V4L2 card when ro.deckard.hwdecode.tiled=1.
-  Sizes are the firmware's QUERY_CAP limits; the instance limit is the stock
-  firmware's. Performance points and measured rates go here once they have
-  been measured through MediaCodec (#50).
+  includes by the decoder's V4L2 card. Sizes are the firmware's QUERY_CAP
+  limits; the instance limit is the stock firmware's. Rates were measured
+  through MediaCodec onto a Surface (DecTest, #50): H.264 170/114/75 fps and
+  HEVC 205/90/83 fps at 720p/1080p/1440p. The software decoder's 4K point
+  is withdrawn: the decoder takes nothing larger than 1440p.
 -->
 <Included>
     <Decoders>
         <MediaCodec name="c2.ffmpeg.h264.decoder" type="video/avc" update="true">
             <Limit name="size" min="64x64" max="2560x1440" />
             <Limit name="block-count" range="16-14400" />
+            <Limit name="blocks-per-second" range="16-864000" />
             <Limit name="bitrate" range="1-60000000" />
             <Limit name="concurrent-instances" max="15" />
+            <Limit name="performance-point-3840x2160" value="0" />
+            <Limit name="performance-point-1280x720" value="120" />
+            <Limit name="performance-point-1920x1080" value="60" />
+            <Limit name="performance-point-2560x1440" value="60" />
         </MediaCodec>
         <MediaCodec name="c2.ffmpeg.hevc.decoder" type="video/hevc" update="true">
             <Limit name="size" min="64x64" max="2560x1440" />
             <Limit name="block-count" range="16-14400" />
+            <Limit name="blocks-per-second" range="16-864000" />
             <Limit name="bitrate" range="1-60000000" />
             <Limit name="concurrent-instances" max="15" />
+            <Limit name="performance-point-3840x2160" value="0" />
+            <Limit name="performance-point-1280x720" value="120" />
+            <Limit name="performance-point-1920x1080" value="60" />
+            <Limit name="performance-point-2560x1440" value="60" />
         </MediaCodec>
     </Decoders>
 </Included>

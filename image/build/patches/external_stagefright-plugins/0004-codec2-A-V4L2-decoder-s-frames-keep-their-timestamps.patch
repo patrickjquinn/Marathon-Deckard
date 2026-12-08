@@ -1,0 +1,56 @@
+From e92923dfd4f01b1f211becfe5c3b74af9e832c25 Mon Sep 17 00:00:00 2001
+From: Pat Quinn <patrick.jm.quinn@gmail.com>
+Date: Tue, 8 Dec 2026 13:15:02 +0000
+Subject: [PATCH] codec2: A V4L2 decoder's frames keep their timestamps
+
+v4l2m2m carries pts through the driver in the codec's pkt_timebase.
+c2.ffmpeg set none, so every frame came back without a pts, matched no
+pending work and was dropped: MediaCodec got no frames at all.
+
+V4L2 decoders now always hand out DRM PRIME frames; the copy reads
+linear NV12 and MediaTek's tiled layouts. ro.deckard.hwdecode.tiled is
+gone: deckard-init decides which decoders count.
+
+A failed avcodec_open2 clears the context's codec, so the software
+fallback never ran. Keep the codec to test.
+---
+ codec2/C2FFMPEGVideoDecodeComponent.cpp | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/codec2/C2FFMPEGVideoDecodeComponent.cpp b/codec2/C2FFMPEGVideoDecodeComponent.cpp
+index b8cce65..54aeeaf 100644
+--- a/codec2/C2FFMPEGVideoDecodeComponent.cpp
++++ b/codec2/C2FFMPEGVideoDecodeComponent.cpp
+@@ -246,20 +246,24 @@ c2_status_t C2FFMPEGVideoDecodeComponent::openDecoder() {
+     }
+ #endif
+ 
+-    // Off until the copy out of the decoder is proven on a device (#50)
+-    if (isV4L2Decoder(mCtx->codec) && base::GetBoolProperty("ro.deckard.hwdecode.tiled", false)) {
++    if (isV4L2Decoder(mCtx->codec)) {
+         mCtx->get_format = getFormatDrmPrime;
++        // v4l2m2m carries pts through the driver in this time base; without
++        // one every frame comes back with no pts and matches no work
++        mCtx->pkt_timebase = av_make_q(1, 1000000);
+     }
+ 
+     ALOGD("openDecoder: opening ffmpeg decoder(%s): threads = %d, hw = %s",
+           mCtx->codec->name, mCtx->thread_count,
+           mCtx->hw_device_ctx || isV4L2Decoder(mCtx->codec) ? "yes" : "no");
+ 
+-    int err = avcodec_open2(mCtx, mCtx->codec, NULL);
+-    if (err < 0 && isV4L2Decoder(mCtx->codec)) {
++    // A failed open clears mCtx->codec
++    const AVCodec* codec = mCtx->codec;
++    int err = avcodec_open2(mCtx, codec, NULL);
++    if (err < 0 && isV4L2Decoder(codec)) {
+         // The decoder can be busy or refuse the stream: decode in software
+         ALOGW("openDecoder: %s failed (%s), decoding in software",
+-              mCtx->codec->name, av_err2str(err));
++              codec->name, av_err2str(err));
+         mCtx->get_format = avcodec_default_get_format;
+         mCtx->codec = avcodec_find_decoder(mCtx->codec_id);
+         err = mCtx->codec ? avcodec_open2(mCtx, mCtx->codec, NULL) : AVERROR_DECODER_NOT_FOUND;
+-- 
+2.55.0
+

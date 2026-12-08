@@ -52,8 +52,8 @@ struct Node {
     mode: u32,
 }
 
-/// Writes the instance's `config_devices` for the host as it is now and
-/// returns its path.
+/// Writes the instance's `config_nodes` and `config_devices` for the host as
+/// it is now and returns the path of `config_devices`.
 ///
 /// # Errors
 /// The host cannot be probed, `/sys/block` cannot be read, or the file
@@ -63,7 +63,13 @@ pub fn write(instance: &Path, userns: bool) -> Result<PathBuf> {
         .parent()
         .and_then(Path::parent)
         .ok_or("LXC instance outside a work directory")?;
-    let entries = initializer::node_entries(&Host::probe()?, work);
+    let host = Host::probe()?;
+    // V4L2 numbers change between boots: bind the nodes the host has now
+    fs::write(
+        instance.join("config_nodes"),
+        initializer::render_nodes(&host, work),
+    )?;
+    let entries = initializer::node_entries(&host, work);
     let bound = device_nodes(&entries, host_node);
     let mut text = render(&bound, &attached_loops(Path::new("/sys/block"))?);
     if userns {
