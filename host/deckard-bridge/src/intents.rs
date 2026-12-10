@@ -133,6 +133,8 @@ pub enum Target {
     Keel(&'static str, &'static str, Map<String, Value>),
     /// `Navigation1.LaunchApp`.
     Launch(&'static str),
+    /// `Navigation1.OpenUri`: the app the person set for the link.
+    Uri(String),
 }
 
 /// Routes an `open` message from DeckardSystem's intent stubs.
@@ -149,8 +151,7 @@ pub fn route(m: &Map<String, Value>) -> Result<Target, &'static str> {
     match kind {
         "url" => {
             let url = web(uri, &scheme).ok_or("not a web address")?;
-            let args = crate::object(json!({"url": url, "newTab": true}));
-            Ok(Target::Keel("browser", "browser.open", args))
+            Ok(Target::Uri(url))
         }
         "tel" | "sms" => phone(kind, &scheme, m),
         "mailto" => Ok(mail(m)),
@@ -471,6 +472,7 @@ async fn launch(bus: &Connection, target: &Target) -> zbus::Result<()> {
             call(bus, NAVIGATION, "LaunchAppWithRoute", &body, CALL_TIMEOUT).await
         }
         Target::Launch(app) => call(bus, NAVIGATION, "LaunchApp", &(*app,), CALL_TIMEOUT).await,
+        Target::Uri(uri) => call(bus, NAVIGATION, "OpenUri", &(uri.as_str(),), CALL_TIMEOUT).await,
     };
     reply.map(drop)
 }

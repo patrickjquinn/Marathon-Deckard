@@ -39,9 +39,9 @@ fn routed(app: &'static str, route: &str, args: Value) -> Option<Target> {
 fn opens_route_like_cxx() {
     let cases = [
         (json!({"kind":"url","uri":"https://f-droid.org/packages/"}),
-         keel("browser", "browser.open", json!({"url":"https://f-droid.org/packages/","newTab":true}))),
+         Some(Target::Uri("https://f-droid.org/packages/".into()))),
         (json!({"kind":"url","uri":"https://user@de.wikipedia.org/wiki/Köln"}),
-         keel("browser", "browser.open", json!({"url":"https://user@de.wikipedia.org/wiki/K%C3%B6ln","newTab":true}))),
+         Some(Target::Uri("https://user@de.wikipedia.org/wiki/K%C3%B6ln".into()))),
         (json!({"kind":"url","uri":"https://example.org/%zz"}), None),
         (json!({"kind":"url","uri":"javascript:alert(1)"}), None),
         (json!({"kind":"url","uri":"file:///etc/passwd"}), None),
