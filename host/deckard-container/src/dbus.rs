@@ -322,6 +322,11 @@ impl Backend {
             &stage,
             userns,
         )?;
+        crate::features::apply(
+            &self.manager.mounts.work.join("host-permissions"),
+            &crate::initializer::Host::probe()?.devices,
+            &stage.data(),
+        )?;
         // Fail-open: Android starts without the policy rather than not at all.
         match crate::selinux::apply(self.selinux, &crate::selinux::Paths::production()) {
             Ok(outcome) => eprintln!("deckard-containerd: SELinux: {outcome:?}"),

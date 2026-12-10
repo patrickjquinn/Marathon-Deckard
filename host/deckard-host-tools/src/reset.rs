@@ -188,7 +188,10 @@ fn file_type(parent: &OwnedFd, name: &OsStr) -> io::Result<FileType> {
 
 /// Removes `name` below `parent`: a directory's contents first, carrying on
 /// past failures (the first is returned), nothing through a link.
-fn remove(parent: &OwnedFd, name: &OsStr) -> io::Result<()> {
+///
+/// # Errors
+/// The first entry that could not be removed.
+pub fn remove(parent: &OwnedFd, name: &OsStr) -> io::Result<()> {
     if file_type(parent, name)? != FileType::Directory {
         return Ok(rustix::fs::unlinkat(parent, name, AtFlags::empty())?);
     }

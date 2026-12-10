@@ -418,6 +418,8 @@ fn main() -> Result<(), Error> {
     deckard_bridge::report("palette sync failed", palette);
     let nfc = shell_sync::sync_nfc(&bus, &data.join("deckard/nfc"));
     deckard_bridge::report("NFC sync failed", nfc);
+    let screen = shell_sync::sync_screen(&bus, &data.join("deckard/screen"));
+    deckard_bridge::report("NFC screen sync failed", screen);
     let marker = dirs::runtime_dir()
         .unwrap_or_else(env::temp_dir)
         .join("deckard-login");
