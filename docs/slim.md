@@ -244,7 +244,7 @@ channel*), the way DeckardIme has `ime.sock`; DeckardBridge is untouched.
 
 | Intent | Activity | Marathon |
 |---|---|---|
-| VIEW http/https (BROWSABLE) | `Forward` | Browser `browser.open` |
+| VIEW http/https (BROWSABLE) | `Forward` | An Android app that takes the link, else `Navigation1.OpenUri` |
 | VIEW/DIAL `tel:`, DIAL | `Forward` | Phone, number filled in (`LaunchAppWithRoute("phone", "/call")`) |
 | VIEW/SENDTO `sms:` `smsto:` `mms:` `mmsto:` | `Forward` | Messages, that conversation |
 | VIEW/SENDTO `mailto:` (+ EXTRA_EMAIL/CC/SUBJECT/TEXT) | `Forward` | Mail `mail.compose` |

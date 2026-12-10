@@ -1,7 +1,11 @@
 package org.marathonos.deckard.system;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.MailTo;
 import android.net.Uri;
 import android.os.Bundle;
@@ -14,8 +18,9 @@ import org.json.JSONObject;
 
 /**
  * Hands a link, number, address, place or settings page to the Marathon app
- * for it. An app waiting for a settings page's result gets it once Marathon
- * shows the app again, as on returning from Android's Settings.
+ * for it; a web link goes to an Android app that takes it first. An app
+ * waiting for a settings page's result gets it once Marathon shows the app
+ * again, as on returning from Android's Settings.
  */
 public final class Forward extends Activity {
     private boolean mWaiting;
@@ -29,6 +34,8 @@ public final class Forward extends Activity {
         super.onCreate(state);
         try {
             JSONObject m = describe(getIntent());
+            if (m != null && "url".equals(m.optString("kind")) && state == null && openInApp(getIntent()))
+                m = null;
             if (m != null) {
                 HostLink.get().send(m.put("t", "open"));
                 mWaiting = state == null && getCallingActivity() != null && HostLink.get().isConnected()
@@ -67,6 +74,30 @@ public final class Forward extends Activity {
         }
         setResult(code);
         finish();
+    }
+
+    /**
+     * Starts the Android app whose intent filter names the link's host,
+     * verified or not, as a phone with no browser would. Browsers (filters
+     * with no host) and the app that sent the link are passed over.
+     */
+    private boolean openInApp(Intent intent) {
+        Intent link = new Intent(intent).setComponent(null).setPackage(null);
+        Uri referrer = getReferrer();
+        String from = referrer != null ? referrer.getHost() : null;
+        int flags = PackageManager.MATCH_ALL | PackageManager.GET_RESOLVED_FILTER;
+        for (ResolveInfo ri : getPackageManager().queryIntentActivities(link,
+                PackageManager.ResolveInfoFlags.of(flags))) {
+            ActivityInfo a = ri.activityInfo;
+            if (!a.exported || ri.filter == null || ri.filter.countDataAuthorities() == 0
+                    || a.packageName.equals(getPackageName()) || a.packageName.equals(from))
+                continue;
+            startActivity(link.setComponent(new ComponentName(a.packageName, a.name))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            Log.i(HostLink.TAG, "link to " + a.packageName);
+            return true;
+        }
+        return false;
     }
 
     static JSONObject describe(Intent intent) throws JSONException {
