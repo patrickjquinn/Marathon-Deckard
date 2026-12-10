@@ -448,7 +448,7 @@ transfers older than 30 days at start.
 
 | From Android | To Marathon |
 |---|---|
-| `url` | Keel `org.marathonos.browser` `browser.open {url, newTab}` |
+| `url` | `Navigation1.OpenUri(url)`: the person's browser (the portal's `OpenURI`, Pacific unless they chose another). DeckardSystem sends only links no Android app on the phone takes. |
 | `tel` | `Navigation1.LaunchAppWithRoute("phone", "/call", {number})`: the dialler with the number filled in, not a call. No number: `LaunchApp("phone")`. |
 | `sms` | `LaunchAppWithRoute("messages", "conversation", {number, body})`: the thread, with `body` (or the URI's `?body=`) as its draft. No number but a body: `LaunchAppWithRoute("messages", "compose", {body})`, a new message to pick the recipient for. Neither: `LaunchApp("messages")`. |
 | `mailto` | Keel `org.marathonos.email` `mail.compose {to, cc, subject, body}` |
