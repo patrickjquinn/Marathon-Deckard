@@ -14,7 +14,9 @@ display)
 	on) /system/bin/cmd power wakeup || exec /system/bin/cmd input keyevent KEYCODE_WAKEUP ;;
 	off)
 		/system/bin/cmd power sleep || /system/bin/cmd input keyevent KEYCODE_SLEEP
-		/system/bin/setprop ctl.start deckard-dexopt
+		# On a charger only, as Android's own background dexopt.
+		/system/bin/dumpsys battery | /system/bin/grep -q 'powered: true' &&
+			/system/bin/setprop ctl.start deckard-dexopt
 		;;
 	# Only a fresh boot: no window to keep drawn yet. Otherwise the
 	# composer HAL puts Android to sleep once its cards lose focus.
