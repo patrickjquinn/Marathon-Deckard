@@ -17,7 +17,7 @@
 on property:sys.boot_completed=1
     exec_background - root root -- /system/bin/settings put global device_provisioned 1
     exec_background - root root -- /system/bin/settings put secure user_setup_complete 1
-    exec_background - root root -- /system/bin/device_config put activity_manager max_cached_processes 2
+    exec_background - root root -- /system/bin/device_config put activity_manager max_cached_processes 32
     exec_background - root root -- /system/bin/sh -c "sleep 60; /system/bin/am kill-all; setprop ctl.stop adbd; setprop ctl.stop mdnsd"
     exec_background - root root -- /system/bin/pm disable-user --user 0 org.lineageos.updater
     exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.devicediagnostics
