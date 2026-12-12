@@ -420,6 +420,8 @@ fn main() -> Result<(), Error> {
     deckard_bridge::report("NFC sync failed", nfc);
     let screen = shell_sync::sync_screen(&bus, &data.join("deckard/screen"));
     deckard_bridge::report("NFC screen sync failed", screen);
+    let density = shell_sync::sync_density(&bus, &data.join("deckard/density"));
+    deckard_bridge::report("density sync failed", density);
     let marker = dirs::runtime_dir()
         .unwrap_or_else(env::temp_dir)
         .join("deckard-login");

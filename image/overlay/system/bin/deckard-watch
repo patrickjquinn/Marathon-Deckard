@@ -34,6 +34,15 @@ nfc)
 	off) exec /system/bin/setprop ctl.start deckard-nfc-off ;;
 	esac
 	;;
+density)
+	# Marathon's interface size, in percent of the device's default:
+	# Android's density follows it on a display that keeps its size.
+	set -- "$(cat /data/deckard/density)" "$(/system/bin/getprop ro.sf.lcd_density)"
+	case "$1" in
+	100) exec /system/bin/cmd window density reset ;;
+	[1-9][0-9]|[1-9][0-9][0-9]) [ -n "$2" ] && exec /system/bin/cmd window density $(($2 * $1 / 100)) ;;
+	esac
+	;;
 screen)
 	# Marathon's screen and lock state for Android's NFC (patched
 	# ScreenStateHelper), whose own display sleeps whenever no Android app

@@ -391,3 +391,76 @@ pub fn sync_nfc(bus: &Connection, path: &Path) -> zbus::Result<()> {
     })?;
     Ok(())
 }
+
+const USER_SCALE: &str = "userScaleFactor";
+const DEFAULT_SCALE: &str = "defaultUserScaleFactor";
+
+/// Android's density in percent of its own: the interface size over the
+/// device's default, at which Android's display and density were set.
+fn density_percent(user: f64, default: f64) -> Option<u32> {
+    let percent = (user / default * 100.0).round();
+    (user > 0.0 && default > 0.0 && (25.0..=400.0).contains(&percent)).then_some(percent as u32)
+}
+
+fn interface_size(bus: &Connection) -> Option<u32> {
+    let reply = bus.call_method(
+        Some(SHELL_BUS_NAME),
+        SETTINGS_PATH,
+        Some(SETTINGS_INTERFACE),
+        "GetState",
+        &(),
+    );
+    let state = zbus::block_on(reply)
+        .and_then(|reply| reply.body().deserialize::<State>())
+        .inspect_err(|error| eprintln!("deckard-bridge: cannot read the interface size: {error}"))
+        .ok()?;
+    let scale = |name: &str| state.get(name).and_then(|value| f64::try_from(value).ok());
+    density_percent(scale(USER_SCALE)?, scale(DEFAULT_SCALE)?)
+}
+
+/// Writes the interface size, in percent of the device's default, to `path`
+/// for Android's density to follow, again whenever it or the Shell's bus
+/// owner changes.
+///
+/// # Errors
+/// Returns the D-Bus error that prevented the subscription.
+pub fn sync_density(bus: &Connection, path: &Path) -> zbus::Result<()> {
+    let size = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .path(SETTINGS_PATH)
+        .interface(SETTINGS_INTERFACE)
+        .member("PropertyChanged")
+        .add_arg(USER_SCALE);
+    let rules: Vec<(MatchRule<'static>, crate::Relevant)> = vec![
+        (size.build()?, |_| true),
+        (crate::owner_changes(SHELL_BUS_NAME)?, |_| true),
+    ];
+    let (bus, path) = (bus.clone(), path.to_owned());
+    crate::follow(&bus.clone(), rules, move || {
+        if let Some(percent) = interface_size(&bus) {
+            write(
+                &path,
+                &format!("{percent}\n"),
+                &format!("Android density at {percent}%"),
+            );
+        }
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::density_percent;
+
+    #[test]
+    fn density_follows_the_interface_size_from_the_default() {
+        assert_eq!(density_percent(1.0, 1.0), Some(100));
+        assert_eq!(density_percent(1.25, 1.0), Some(125));
+        assert_eq!(density_percent(0.9, 1.0), Some(90));
+        // The Jolla's default is 1.25: at it, Android keeps its own density.
+        assert_eq!(density_percent(1.25, 1.25), Some(100));
+        assert_eq!(density_percent(1.5, 1.25), Some(120));
+        assert_eq!(density_percent(1.0, 0.0), None);
+        assert_eq!(density_percent(0.0, 1.0), None);
+    }
+}
