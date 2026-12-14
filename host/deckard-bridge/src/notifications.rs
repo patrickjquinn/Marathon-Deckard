@@ -2,7 +2,7 @@
 
 mod digest;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::fs;
 use std::io;
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deckard_core::messages::{self, Post};
 use deckard_core::{ids, json, keel, png_guard, sync, validate};
@@ -34,6 +34,14 @@ const MAX_PENDING_DISMISSALS: usize = 512;
 const MAX_EXPIRING: usize = 64;
 const MAX_ICON_BYTES: usize = 256 * 1024;
 const MAX_SYNC_KEYS: usize = 4096;
+const MAX_SEEN: usize = 512;
+const MAX_HELD: usize = 64;
+/// Gmail posts mail it already showed again on every sync and cancels it
+/// within a second; a repeat shows only once it outlasts this.
+const SETTLE: Duration = Duration::from_secs(2);
+/// After Android starts, its apps post again in their own time; a row the
+/// first `sync` misses stays this long for its post.
+const SYNC_GRACE: Duration = Duration::from_secs(60);
 const DISMISS_DELAY: Duration = Duration::from_millis(500);
 const TAP_GRACE: Duration = Duration::from_secs(3);
 const TOAST_INTERVAL: Duration = Duration::from_millis(500);
@@ -51,9 +59,26 @@ struct Entry {
     invoked_at: Option<Instant>,
 }
 
+/// What a key last showed the person, kept after its row goes, in
+/// `notifications-seen.json`.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Seen {
+    digest: String,
+    /// Milliseconds since the epoch.
+    shown_at: i64,
+    dismissed: bool,
+}
+
 #[derive(Default)]
 struct State {
     entries: BTreeMap<String, Entry>,
+    seen: HashMap<String, Seen>,
+    /// Repeats waiting out `SETTLE`, with their token.
+    held: HashMap<String, (Post, u64)>,
+    /// Rows the last `sync` didn't list, and its token.
+    unconfirmed: HashSet<String>,
+    sync_token: u64,
     keys: HashMap<u32, String>,
     /// Rows the person closed, held `DISMISS_DELAY` for a late tap, with
     /// when they closed.
@@ -65,13 +90,18 @@ struct State {
 /// A due dismissal: when, the Hub id and its token.
 type Dismissal = (Instant, u32, u64);
 
+/// A held repeat coming due: when, its key and its token.
+type Settle = (Instant, String, u64);
+
 struct Inner {
     bus: Connection,
     state: Mutex<State>,
     state_path: PathBuf,
+    seen_path: PathBuf,
     icon_dir: PathBuf,
     to_android: Arc<Outbound>,
     dismissals: SyncSender<Dismissal>,
+    settles: SyncSender<Settle>,
     /// Toasts to close and when, in the order they were shown.
     expiring: SyncSender<(Instant, u32)>,
 }
@@ -95,22 +125,30 @@ impl Notifications {
         to_android: Arc<Outbound>,
     ) -> Result<Self> {
         let mut state = State::default();
-        match fs::read(&state_path) {
-            Ok(bytes) if bytes.len() > MAX_STATE_BYTES => return Err("state file too large".into()),
-            Ok(bytes) => {
-                let rows: Value = serde_json::from_slice(&bytes)?;
-                for (key, row) in rows.as_object().into_iter().flatten() {
-                    let entry = Entry::deserialize(row).unwrap_or_default();
-                    if entry.id != 0 {
-                        state.keys.insert(entry.id, key.clone());
-                        state.entries.insert(key.clone(), entry);
-                    }
+        if let Some(bytes) = read_state(&state_path)? {
+            let rows: Value = serde_json::from_slice(&bytes)?;
+            for (key, row) in rows.as_object().into_iter().flatten() {
+                let entry = Entry::deserialize(row).unwrap_or_default();
+                if entry.id != 0 {
+                    state.keys.insert(entry.id, key.clone());
+                    state.entries.insert(key.clone(), entry);
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        }
+        let seen_path = state_path.with_file_name("notifications-seen.json");
+        if let Some(bytes) = read_state(&seen_path)? {
+            // Lost, it costs one more alert each.
+            state.seen = serde_json::from_slice(&bytes).unwrap_or_default();
+        }
+        for (key, entry) in &state.entries {
+            state.seen.entry(key.clone()).or_insert_with(|| Seen {
+                digest: entry.digest.clone(),
+                shown_at: now_ms(),
+                dismissed: false,
+            });
         }
         let (dismissals, due) = mpsc::sync_channel(MAX_PENDING_DISMISSALS);
+        let (settles, settling) = mpsc::sync_channel(MAX_HELD);
         let (expiring, closes) = mpsc::sync_channel(MAX_EXPIRING);
         let hub = bus.clone();
         thread::Builder::new()
@@ -120,15 +158,21 @@ impl Notifications {
             bus,
             state: Mutex::new(state),
             state_path,
+            seen_path,
             icon_dir,
             to_android,
             dismissals,
+            settles,
             expiring,
         });
         let weak = Arc::downgrade(&inner);
         thread::Builder::new()
             .name("deckard-notification-timer".to_owned())
             .spawn(move || dismiss(&weak, &due))?;
+        let weak = Arc::downgrade(&inner);
+        thread::Builder::new()
+            .name("deckard-notification-settle".to_owned())
+            .spawn(move || settle(&weak, &settling))?;
         Ok(Self(inner))
     }
 
@@ -164,7 +208,7 @@ impl Notifications {
             "sync" => {
                 let live = json::array(message, "keys");
                 let live = &live[..live.len().min(MAX_SYNC_KEYS)];
-                self.withdraw(|key| !live.iter().any(|live| live.as_str() == Some(key)))
+                self.sync(live.iter().filter_map(Value::as_str).collect())
             }
             "icon" => self.icon(message),
             "toast" => self.toast(message),
@@ -179,16 +223,72 @@ impl Notifications {
     pub fn post(&self, post: &Post) -> Result<()> {
         let digest = hex::encode(digest::display_digest(post));
         let mut state = self.lock();
+        state.unconfirmed.remove(&post.key);
         let replaces = match state.entries.get(&post.key) {
             Some(entry) if entry.digest == digest => return Ok(()),
             Some(entry) => entry.id,
             None if state.entries.len() >= MAX_TRACKED => return Ok(()),
             None => 0,
         };
-        let id = self.notify(post, replaces)?;
+        let seen = state.seen.get(&post.key);
+        let repeat = seen.filter(|seen| replaces == 0 && seen.digest == digest);
+        match repeat.map(|seen| seen.dismissed) {
+            Some(true) => {
+                state.held.remove(&post.key);
+                Ok(())
+            }
+            Some(false) => self.hold(&mut state, post),
+            None => {
+                state.held.remove(&post.key);
+                self.show(&mut state, post, digest, replaces, None)
+            }
+        }
+    }
+
+    /// Holds a repeat of what the person was shown for `SETTLE`.
+    fn hold(&self, state: &mut State, post: &Post) -> Result<()> {
+        let token = state.next_token;
+        state.next_token = token.wrapping_add(1);
+        let full = state.held.len() >= MAX_HELD && !state.held.contains_key(&post.key);
+        let due = (Instant::now() + SETTLE, post.key.clone(), token);
+        if full || self.0.settles.try_send(due).is_err() {
+            return self.show_again(state, post);
+        }
+        state.held.insert(post.key.clone(), (post.clone(), token));
+        Ok(())
+    }
+
+    /// Shows a repeat on the Hub without announcing it, at its first time.
+    fn show_again(&self, state: &mut State, post: &Post) -> Result<()> {
+        if state.entries.contains_key(&post.key) || state.entries.len() >= MAX_TRACKED {
+            return Ok(());
+        }
+        let digest = hex::encode(digest::display_digest(post));
+        let shown_at = state
+            .seen
+            .get(&post.key)
+            .map_or_else(now_ms, |seen| seen.shown_at);
+        self.show(state, post, digest, 0, Some(shown_at))
+    }
+
+    /// Notifies the Hub; `seen_at` when the person has seen this before.
+    fn show(
+        &self,
+        state: &mut State,
+        post: &Post,
+        digest: String,
+        replaces: u32,
+        seen_at: Option<i64>,
+    ) -> Result<()> {
+        let id = self.notify(post, replaces, seen_at)?;
         if id == 0 {
             return Ok(());
         }
+        let seen = Seen {
+            digest: digest.clone(),
+            shown_at: seen_at.unwrap_or_else(now_ms),
+            dismissed: false,
+        };
         let entry = Entry {
             id,
             digest,
@@ -202,13 +302,68 @@ impl Notifications {
             state.keys.remove(&previous.id);
         }
         state.keys.insert(id, post.key.clone());
-        self.save(&state)
+        state.seen.insert(post.key.clone(), seen);
+        if state.seen.len() > MAX_SEEN {
+            let entries = &state.entries;
+            let gone = state
+                .seen
+                .iter()
+                .filter(|(key, _)| !entries.contains_key(*key));
+            let oldest = gone.min_by_key(|(_, seen)| seen.shown_at);
+            if let Some(key) = oldest.map(|(key, _)| key.clone()) {
+                state.seen.remove(&key);
+            }
+        }
+        self.save(state)
+    }
+
+    /// Android's active keys after its posts on a connection: rows it didn't
+    /// list go after `SYNC_GRACE` unless posted again by then.
+    fn sync(&self, live: HashSet<&str>) -> Result<()> {
+        let mut state = self.lock();
+        state.held.retain(|key, _| live.contains(key.as_str()));
+        let missing = state
+            .entries
+            .keys()
+            .filter(|key| !live.contains(key.as_str()));
+        state.unconfirmed = missing.cloned().collect();
+        state.sync_token = state.sync_token.wrapping_add(1);
+        if state.unconfirmed.is_empty() {
+            return Ok(());
+        }
+        let token = state.sync_token;
+        let weak = Arc::downgrade(&self.0);
+        thread::Builder::new()
+            .name("deckard-notification-sync".to_owned())
+            .spawn(move || {
+                thread::sleep(SYNC_GRACE);
+                if let Some(inner) = weak.upgrade() {
+                    crate::report("sync", Notifications(inner).unconfirmed(token));
+                }
+            })?;
+        Ok(())
+    }
+
+    /// Withdraws what the sync `token` didn't list and nothing posted since.
+    fn unconfirmed(&self, token: u64) -> Result<()> {
+        let mut state = self.lock();
+        if state.sync_token != token {
+            return Ok(());
+        }
+        let stale = std::mem::take(&mut state.unconfirmed);
+        self.withdraw_locked(&mut state, |key| stale.contains(key))
     }
 
     /// Stops tracking, in key order, every row whose key `stale` picks, and
     /// closes it on the Hub.
     fn withdraw(&self, stale: impl Fn(&str) -> bool) -> Result<()> {
         let mut state = self.lock();
+        self.withdraw_locked(&mut state, stale)
+    }
+
+    fn withdraw_locked(&self, state: &mut State, stale: impl Fn(&str) -> bool) -> Result<()> {
+        state.held.retain(|key, _| !stale(key));
+        state.unconfirmed.retain(|key| !stale(key));
         let mut closed = Ok(());
         let keys: Vec<String> = state.entries.keys().cloned().collect();
         for key in keys {
@@ -220,7 +375,7 @@ impl Notifications {
             };
             state.keys.remove(&entry.id);
             closed = closed.and(self.hub("CloseNotification", &(entry.id,)).map(drop));
-            self.save(&state)?;
+            self.save(state)?;
         }
         closed
     }
@@ -235,7 +390,9 @@ impl Notifications {
             fs::create_dir_all(parent)?;
         }
         let rows = serde_json::to_vec(&state.entries)?;
-        Ok(files::replace(path, &rows, 0o600)?)
+        files::replace(path, &rows, 0o600)?;
+        let seen = serde_json::to_vec(&state.seen)?;
+        Ok(files::replace(&self.0.seen_path, &seen, 0o600)?)
     }
 
     fn send(&self, message: Value) {
@@ -266,14 +423,20 @@ impl Notifications {
         }
     }
 
-    fn notify(&self, post: &Post, replaces_id: u32) -> Result<u32> {
+    fn notify(&self, post: &Post, replaces_id: u32, seen_at: Option<i64>) -> Result<u32> {
         let desktop_entry = keel::app_id(post.package.as_str());
         let mut hints = HashMap::from([
             ("desktop-entry", Variant::from(&desktop_entry)),
             ("urgency", Variant::from(post.urgency)),
             ("resident", Variant::from(post.ongoing)),
-            ("suppress-sound", Variant::from(post.silent)),
+            (
+                "suppress-sound",
+                Variant::from(post.silent || seen_at.is_some()),
+            ),
         ]);
+        if let Some(seen_at) = seen_at {
+            hints.insert("x-marathon-seen", Variant::from(seen_at));
+        }
         if !post.category.is_empty() {
             hints.insert("category", Variant::from(post.category.as_str()));
         }
@@ -356,6 +519,10 @@ impl Notifications {
                 let Some(entry) = state.entries.remove(&key) else {
                     return Ok(());
                 };
+                let seen = state.seen.get_mut(&key);
+                if let Some(seen) = seen.filter(|seen| reason == 2 && seen.digest == entry.digest) {
+                    seen.dismissed = true;
+                }
                 self.save(state)?;
                 if reason == 2 {
                     let token = state.next_token;
@@ -451,6 +618,28 @@ fn dismiss(notifications: &Weak<Inner>, due: &Receiver<Dismissal>) {
     }
 }
 
+/// Every hold is `SETTLE`, so holds come due in queue order.
+fn settle(notifications: &Weak<Inner>, due: &Receiver<Settle>) {
+    for (deadline, key, token) in due {
+        thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        let Some(inner) = notifications.upgrade() else {
+            return;
+        };
+        let notifications = Notifications(inner);
+        let mut state = notifications.lock();
+        if state.held.get(&key).map(|(_, current)| *current) != Some(token) {
+            continue;
+        }
+        let Some((post, _)) = state.held.remove(&key) else {
+            continue;
+        };
+        crate::report(
+            "held notification",
+            notifications.show_again(&mut state, &post),
+        );
+    }
+}
+
 /// Every toast lives `TOAST_LIFETIME`, so they come due in queue order.
 fn close_toasts(bus: &Connection, due: &Receiver<(Instant, u32)>) {
     for (deadline, id) in due {
@@ -463,6 +652,22 @@ fn close_toasts(bus: &Connection, due: &Receiver<(Instant, u32)>) {
             &(id,),
         ));
     }
+}
+
+fn read_state(path: &std::path::Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) if bytes.len() > MAX_STATE_BYTES => Err("state file too large".into()),
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The RGBA pixels of a PNG scaled to fit 128 px.

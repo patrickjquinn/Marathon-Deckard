@@ -342,3 +342,143 @@ fn private_bus_image_data_uses_freedesktop_struct_signature() -> TestResult<()> 
     assert_eq!(image_data.value_signature().to_string(), "(iiibiiay)");
     Ok(())
 }
+
+struct Rig {
+    bus: PrivateBus,
+    hub: Connection,
+    calls: Arc<Mutex<Calls>>,
+    home: tempfile::TempDir,
+}
+
+impl Rig {
+    fn start() -> TestResult<Self> {
+        let bus = PrivateBus::start()?;
+        let calls = Arc::new(Mutex::new(Calls::default()));
+        let hub = zbus::block_on(
+            Builder::address(bus.address.as_str())
+                .name(HUB)
+                .serve_at(PATH, FakeHub(calls.clone()))
+                .build(),
+        )?;
+        Ok(Self {
+            bus,
+            hub,
+            calls,
+            home: tempfile::tempdir()?,
+        })
+    }
+
+    fn adapter(&self, sent: mpsc::SyncSender<serde_json::Value>) -> TestResult<Notifications> {
+        Notifications::new(
+            self.bus.connection()?,
+            self.home.path().join("notifications.json"),
+            self.home.path().join("icons"),
+            Arc::new(move |event| sent.try_send(serde_json::Value::Object(event)).is_ok()),
+        )
+    }
+
+    fn notified(&self) -> usize {
+        self.calls.lock().unwrap().notify.len()
+    }
+}
+
+fn handle(adapter: &Notifications, message: serde_json::Value) -> TestResult<()> {
+    adapter.handle(message.as_object().unwrap())
+}
+
+/// Gmail on every sync: mail it already showed, posted and cancelled again.
+#[test]
+fn a_repeat_cancelled_at_once_never_reaches_the_hub() -> TestResult<()> {
+    let rig = Rig::start()?;
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let adapter = rig.adapter(tx)?;
+    adapter.post(&post("mail", "Mail", true))?;
+    handle(&adapter, json!({"t": "remove", "key": "mail"}))?;
+    assert_eq!(rig.calls.lock().unwrap().close, [41]);
+
+    adapter.post(&post("mail", "Mail", true))?;
+    handle(&adapter, json!({"t": "remove", "key": "mail"}))?;
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        rig.notified(),
+        1,
+        "a repeat removed within the settle shows nothing"
+    );
+    assert_eq!(rig.calls.lock().unwrap().close, [41]);
+    Ok(())
+}
+
+#[test]
+fn a_repeat_that_stays_comes_back_quietly_at_its_first_time() -> TestResult<()> {
+    let rig = Rig::start()?;
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let adapter = rig.adapter(tx)?;
+    adapter.post(&post("mail", "Mail", true))?;
+    handle(&adapter, json!({"t": "remove", "key": "mail"}))?;
+    drop(adapter);
+
+    // Across a restart, from what was saved.
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let adapter = rig.adapter(tx)?;
+    adapter.post(&post("mail", "Mail", true))?;
+    let deadline = std::time::Instant::now() + EVENT_WAIT;
+    while rig.notified() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let calls = rig.calls.lock().unwrap();
+    assert_eq!(calls.notify.len(), 2);
+    let hints = &calls.notify[1].hints;
+    assert_eq!(hints["suppress-sound"], OwnedValue::from(true));
+    let seen = i64::try_from(&hints["x-marathon-seen"]).unwrap();
+    assert!(seen > 1_700_000_000_000, "first shown at {seen}");
+    drop(calls);
+
+    adapter.post(&post("mail", "New mail", true))?;
+    let calls = rig.calls.lock().unwrap();
+    assert_eq!(calls.notify.len(), 3, "new content shows at once");
+    assert_eq!(calls.notify[2].replaces_id, 42);
+    assert!(!calls.notify[2].hints.contains_key("x-marathon-seen"));
+    Ok(())
+}
+
+#[test]
+fn a_dismissed_notification_posted_again_unchanged_stays_dismissed() -> TestResult<()> {
+    let rig = Rig::start()?;
+    let (tx, rx) = mpsc::sync_channel(8);
+    let adapter = rig.adapter(tx)?;
+    let _listener = adapter.listen()?;
+    adapter.post(&post("mail", "Mail", true))?;
+    zbus::block_on(rig.hub.emit_signal(
+        None::<&str>,
+        PATH,
+        HUB,
+        "NotificationClosed",
+        &(41_u32, 2_u32),
+    ))?;
+    assert_eq!(
+        rx.recv_timeout(EVENT_WAIT)?,
+        json!({"t": "dismiss", "key": "mail"})
+    );
+    adapter.post(&post("mail", "Mail", true))?;
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(rig.notified(), 1);
+
+    adapter.post(&post("mail", "Another mail", true))?;
+    assert_eq!(rig.notified(), 2, "new content in the same key is news");
+    Ok(())
+}
+
+/// After Android starts, apps post again only in their own time.
+#[test]
+fn a_sync_leaves_rows_in_place_for_their_apps_to_post_again() -> TestResult<()> {
+    let rig = Rig::start()?;
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let adapter = rig.adapter(tx)?;
+    adapter.post(&post("mail", "Mail", true))?;
+    adapter.post(&post("chat", "Chat", false))?;
+    handle(&adapter, json!({"t": "sync", "keys": ["chat"]}))?;
+    assert!(rig.calls.lock().unwrap().close.is_empty());
+    adapter.post(&post("mail", "Mail", true))?;
+    assert_eq!(rig.notified(), 2, "the row stays where it was");
+    Ok(())
+}

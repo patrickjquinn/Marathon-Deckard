@@ -64,7 +64,7 @@ The body is HTML-escaped because the Hub advertises `body-markup`.
 | `icon` | `pkg`, `png` | The app's icon (96 px PNG, base64). Sent once per package per connection, before its first notification. deckard-bridge stores it as `~/.cache/deckard/icons/<pkg>.png`. |
 | `post` | see below | A notification was posted or updated. |
 | `remove` | `key` | Android removed a notification (the app cancelled it, or it was dismissed). |
-| `sync` | `keys` | After the initial `post`s on every connection: the keys of all active notifications. deckard-bridge closes any notification it tracks that isn't listed. |
+| `sync` | `keys` | After the initial `post`s on every connection: the keys of all active notifications. deckard-bridge closes any notification it tracks that isn't listed and isn't posted again within 60 s (after Android starts, apps post again in their own time). |
 | `media` | see below | A media session appeared or changed. |
 | `media_gone` | `sid` | A media session ended. |
 | `inspect_result` | `id`, `ok`, `message`, `pkg`, `label`, `versionName`, `versionCode`, `minSdk`, `targetSdk`, `permissions`, `icon`, `installedVersionCode`, `installedVersionName`, and what it needs: `features` (required `uses-feature`), `libraries` (required `uses-library`, from its manifest), `gms` (Play services' `com.google.android.gms.version` meta-data or library), `abis` (the `lib/<abi>/` folders) | An `inspect` answered from `PackageManager.getPackageArchiveInfo`. |
@@ -155,6 +155,19 @@ itself.
 
 An unchanged `post` (same digest of everything sent to the Hub) is not
 re-sent, so updates that change nothing visible make no new banner or sound.
+
+deckard-bridge also remembers the digest each key last showed, after its row
+goes (the last 512, in `~/.local/state/deckard/notifications-seen.json`), so
+what the person has seen is not news again when Android posts it again (Gmail
+posts mail it already showed and cancels it within a second on every sync;
+every app posts again after Android starts):
+
+- Dismissed on the Hub and posted again unchanged: not shown.
+- Otherwise held 2 s; if Android removes it by then, nothing shows. If not,
+  it comes back with `suppress-sound` and `x-marathon-seen` (int64 ms since
+  the epoch, when it was first shown): the Hub lists it at that time, with
+  no banner, sound or vibration.
+- New content under the same key is news: shown at once, as before.
 
 From the Hub: `ActionInvoked` becomes `invoke`; `NotificationReplied` becomes
 `reply`; `NotificationClosed` with reason 2 (dismissed by the user) becomes
