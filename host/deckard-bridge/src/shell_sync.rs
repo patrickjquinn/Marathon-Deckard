@@ -1,8 +1,9 @@
 //! Marathon state mirrored into Android's `/data/deckard`, where its
 //! deckard-watch service applies it: the ambience palette (empty when
 //! Settings switches Android's theming off), Android's display power,
-//! which Android's own Doze follows, the NFC switch, and Marathon's screen
-//! and lock state for Android's NFC.
+//! which Android's own Doze follows, the NFC switch, Marathon's screen
+//! and lock state for Android's NFC, and its interface size for Android's
+//! density.
 
 use std::collections::HashMap;
 use std::fs;
@@ -314,7 +315,7 @@ pub fn sync_palette(bus: &Connection, path: &Path) -> zbus::Result<()> {
     let rules: Vec<(MatchRule<'static>, crate::Relevant)> = vec![
         (ambience.member("AmbienceChanged").build()?, |_| true),
         (theming.build()?, |_| true),
-        (crate::owner_changes(SHELL_BUS_NAME)?, |_| true),
+        (crate::owner_changes(SHELL_BUS_NAME)?, crate::gained_owner),
     ];
     let (bus, path) = (bus.clone(), path.to_owned());
     crate::follow(&bus.clone(), rules, move || refresh_palette(&bus, &path))?;
@@ -376,7 +377,7 @@ pub fn sync_nfc(bus: &Connection, path: &Path) -> zbus::Result<()> {
         .add_arg(NFC_ENABLED);
     let rules: Vec<(MatchRule<'static>, crate::Relevant)> = vec![
         (switch.build()?, |_| true),
-        (crate::owner_changes(SHELL_BUS_NAME)?, |_| true),
+        (crate::owner_changes(SHELL_BUS_NAME)?, crate::gained_owner),
     ];
     let (bus, path) = (bus.clone(), path.to_owned());
     crate::follow(&bus.clone(), rules, move || {
@@ -414,7 +415,13 @@ fn interface_size(bus: &Connection) -> Option<u32> {
         .and_then(|reply| reply.body().deserialize::<State>())
         .inspect_err(|error| eprintln!("deckard-bridge: cannot read the interface size: {error}"))
         .ok()?;
-    let scale = |name: &str| state.get(name).and_then(|value| f64::try_from(value).ok());
+    let scale = |name: &str| {
+        let value = state.get(name).and_then(|value| f64::try_from(value).ok());
+        if value.is_none() {
+            eprintln!("deckard-bridge: the Shell's settings have no number {name}");
+        }
+        value
+    };
     density_percent(scale(USER_SCALE)?, scale(DEFAULT_SCALE)?)
 }
 
@@ -433,7 +440,7 @@ pub fn sync_density(bus: &Connection, path: &Path) -> zbus::Result<()> {
         .add_arg(USER_SCALE);
     let rules: Vec<(MatchRule<'static>, crate::Relevant)> = vec![
         (size.build()?, |_| true),
-        (crate::owner_changes(SHELL_BUS_NAME)?, |_| true),
+        (crate::owner_changes(SHELL_BUS_NAME)?, crate::gained_owner),
     ];
     let (bus, path) = (bus.clone(), path.to_owned());
     crate::follow(&bus.clone(), rules, move || {

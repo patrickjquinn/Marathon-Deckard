@@ -1,9 +1,9 @@
 # Host state deckardd writes into /data/deckard: the palette for Marathon's
-# ambience (applied as a fabricated overlay), Android's display power,
-# which Android's own Doze follows, Marathon's NFC switch, and its screen
-# and lock state for Android's NFC, and its interface size for Android's
-# density. /data/deckard/booted tells
-# deckardd's boot watchdog that this boot completed.
+# ambience (applied as a fabricated overlay); Android's display power,
+# which Android's own Doze follows; Marathon's NFC switch; its screen and
+# lock state for Android's NFC; and its interface size, which Android's
+# density follows. /data/deckard/booted tells deckardd's boot watchdog
+# that this boot completed.
 service deckard-watch /system/bin/inotifyd /system/bin/deckard-watch /data/deckard:wy
     class main
     user system
