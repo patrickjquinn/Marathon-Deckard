@@ -38,6 +38,9 @@ public class BridgeService extends NotificationListenerService implements Link.L
     private static final int MAX_ICON = 96;
     private static final int MAX_IMAGE = 128;
     private static final int MAX_MESSAGES = 10;
+    // Apps post a group's summary just before its children, which Marathon
+    // shows in its place; a new summary waits this long for them.
+    private static final long SUMMARY_WAIT_MS = 1000;
     // Marathon shows the phone's own state; Android's system packages only
     // describe the container's.
     private static final Set<String> SYSTEM_PACKAGES = new HashSet<>(Arrays.asList(
@@ -101,8 +104,26 @@ public class BridgeService extends NotificationListenerService implements Link.L
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn, RankingMap ranking) {
-        if (mLink != null)
-            forward(sbn, ranking);
+        if (mLink == null)
+            return;
+        String key = sbn.getKey();
+        if (isSummary(sbn) && !mForwarded.containsKey(key)) {
+            mMain.postDelayed(() -> forwardActive(key), SUMMARY_WAIT_MS);
+            return;
+        }
+        forward(sbn, ranking);
+    }
+
+    private void forwardActive(String key) {
+        if (mLink == null)
+            return;
+        StatusBarNotification[] active = getActiveNotifications(new String[] {key});
+        if (active != null && active.length == 1)
+            forward(active[0], getCurrentRanking());
+    }
+
+    private static boolean isSummary(StatusBarNotification sbn) {
+        return (sbn.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) != 0;
     }
 
     @Override
@@ -158,7 +179,7 @@ public class BridgeService extends NotificationListenerService implements Link.L
         String pkg = sbn.getPackageName();
         if (SYSTEM_PACKAGES.contains(pkg) || pkg.toLowerCase().contains("waydroid"))
             return false;
-        if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
+        if (isSummary(sbn)) {
             StatusBarNotification[] active = getActiveNotifications();
             for (StatusBarNotification other : active == null ? new StatusBarNotification[0] : active) {
                 if (other != sbn && !other.getKey().equals(sbn.getKey())
@@ -183,8 +204,22 @@ public class BridgeService extends NotificationListenerService implements Link.L
                     ? ranking.getImportance() : NotificationManager.IMPORTANCE_DEFAULT;
             mLink.send(describe(sbn, importance, mForwarded.containsKey(key)));
             mForwarded.put(key, sbn);
+            if (!isSummary(sbn) && sbn.isGroup())
+                withdrawSummaryOf(sbn.getGroupKey());
         } catch (JSONException e) {
             Log.w(Link.TAG, "post " + key + ": " + e.getMessage());
+        }
+    }
+
+    private void withdrawSummaryOf(String group) {
+        String summary = null;
+        for (StatusBarNotification other : mForwarded.values()) {
+            if (isSummary(other) && other.getGroupKey().equals(group))
+                summary = other.getKey();
+        }
+        if (summary != null) {
+            mForwarded.remove(summary);
+            sendRemove(summary);
         }
     }
 

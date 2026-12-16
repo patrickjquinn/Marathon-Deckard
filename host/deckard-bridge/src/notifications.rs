@@ -42,6 +42,9 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// After Android starts, its apps post again in their own time; a row the
 /// first `sync` misses stays this long for its post.
 const SYNC_GRACE: Duration = Duration::from_secs(60);
+/// News from an app within this of its last news is one burst: the first
+/// announces it, the rest are listed quietly.
+const BURST: Duration = Duration::from_secs(3);
 const DISMISS_DELAY: Duration = Duration::from_millis(500);
 const TAP_GRACE: Duration = Duration::from_secs(3);
 const TOAST_INTERVAL: Duration = Duration::from_millis(500);
@@ -78,6 +81,10 @@ struct State {
     held: HashMap<String, (Post, u64)>,
     /// Rows the last `sync` didn't list, and its token.
     unconfirmed: HashSet<String>,
+    /// From Android's hello to its sync: posts of what it already shows.
+    restoring: bool,
+    /// Each app's last news, while its burst lasts.
+    last_news: HashMap<String, Instant>,
     sync_token: u64,
     keys: HashMap<u32, String>,
     /// Rows the person closed, held `DISMISS_DELAY` for a late tap, with
@@ -204,6 +211,10 @@ impl Notifications {
     pub fn handle(&self, message: &Map<String, Value>) -> Result<()> {
         match json::string(message, "t") {
             "post" => messages::post(message).map_or(Ok(()), |post| self.post(&post)),
+            "hello" => {
+                self.lock().restoring = true;
+                Ok(())
+            }
             "remove" => self.withdraw(|key| key == json::string(message, "key")),
             "sync" => {
                 let live = json::array(message, "keys");
@@ -234,13 +245,27 @@ impl Notifications {
         let repeat = seen.filter(|seen| replaces == 0 && seen.digest == digest);
         match repeat.map(|seen| seen.dismissed) {
             Some(true) => {
+                log(post, "dismissed before, not shown");
                 state.held.remove(&post.key);
                 Ok(())
             }
-            Some(false) => self.hold(&mut state, post),
+            Some(false) => {
+                log(post, "shown before, held");
+                self.hold(&mut state, post)
+            }
             None => {
                 state.held.remove(&post.key);
-                self.show(&mut state, post, digest, replaces, None)
+                let burst =
+                    !state.restoring && !post.silent && in_burst(&mut state.last_news, post);
+                let what = match (state.restoring, burst, replaces) {
+                    (true, _, _) => "restored quietly",
+                    (false, true, _) => "in a burst, listed quietly",
+                    (false, false, 0) => "new",
+                    (false, false, _) => "updated",
+                };
+                log(post, what);
+                let quiet = (state.restoring || burst).then(now_ms);
+                self.show(&mut state, post, digest, replaces, quiet)
             }
         }
     }
@@ -271,7 +296,8 @@ impl Notifications {
         self.show(state, post, digest, 0, Some(shown_at))
     }
 
-    /// Notifies the Hub; `seen_at` when the person has seen this before.
+    /// Notifies the Hub; `seen_at` when it is not news of its own: seen
+    /// before, restored, or in a burst.
     fn show(
         &self,
         state: &mut State,
@@ -321,6 +347,7 @@ impl Notifications {
     /// list go after `SYNC_GRACE` unless posted again by then.
     fn sync(&self, live: HashSet<&str>) -> Result<()> {
         let mut state = self.lock();
+        state.restoring = false;
         state.held.retain(|key, _| live.contains(key.as_str()));
         let missing = state
             .entries
@@ -362,7 +389,13 @@ impl Notifications {
     }
 
     fn withdraw_locked(&self, state: &mut State, stale: impl Fn(&str) -> bool) -> Result<()> {
-        state.held.retain(|key, _| !stale(key));
+        state.held.retain(|key, (post, _)| {
+            let held = !stale(key);
+            if !held {
+                log(post, "removed while held, not shown");
+            }
+            held
+        });
         state.unconfirmed.retain(|key| !stale(key));
         let mut closed = Ok(());
         let keys: Vec<String> = state.entries.keys().cloned().collect();
@@ -633,6 +666,7 @@ fn settle(notifications: &Weak<Inner>, due: &Receiver<Settle>) {
         let Some((post, _)) = state.held.remove(&key) else {
             continue;
         };
+        log(&post, "stayed, listed quietly");
         crate::report(
             "held notification",
             notifications.show_again(&mut state, &post),
@@ -652,6 +686,22 @@ fn close_toasts(bus: &Connection, due: &Receiver<(Instant, u32)>) {
             &(id,),
         ));
     }
+}
+
+/// Whether `post` continues its app's burst, which it then extends.
+fn in_burst(last_news: &mut HashMap<String, Instant>, post: &Post) -> bool {
+    let now = Instant::now();
+    last_news.retain(|_, at| now.duration_since(*at) < BURST);
+    last_news
+        .insert(post.package.as_str().to_owned(), now)
+        .is_some()
+}
+
+fn log(post: &Post, what: &str) {
+    eprintln!(
+        "deckard-bridge: notification from {}: {what}",
+        post.package.as_str()
+    );
 }
 
 fn read_state(path: &std::path::Path) -> Result<Option<Vec<u8>>> {

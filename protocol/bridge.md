@@ -169,6 +169,15 @@ every app posts again after Android starts):
   no banner, sound or vibration.
 - New content under the same key is news: shown at once, as before.
 
+The `post`s between Android's `hello` and its `sync` are what it already
+showed while the bridge was away; one deckard-bridge doesn't know comes
+with `suppress-sound` and `x-marathon-seen` (now), so it is listed quietly.
+
+News from an app within 3 s of its last news is a burst (Gmail posts a
+night's mail in two seconds after a restart): the first is announced, the
+rest come with `suppress-sound` and `x-marathon-seen` (now). A `silent` post
+neither starts nor extends a burst.
+
 From the Hub: `ActionInvoked` becomes `invoke`; `NotificationReplied` becomes
 `reply`; `NotificationClosed` with reason 2 (dismissed by the user) becomes
 `dismiss`, except within 3 s of a tap on a notification that doesn't

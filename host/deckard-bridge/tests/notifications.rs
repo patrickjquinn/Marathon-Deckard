@@ -482,3 +482,51 @@ fn a_sync_leaves_rows_in_place_for_their_apps_to_post_again() -> TestResult<()> 
     assert_eq!(rig.notified(), 2, "the row stays where it was");
     Ok(())
 }
+
+/// What Android lists on connecting was posted while the bridge was away.
+#[test]
+fn what_android_lists_on_connecting_is_restored_quietly() -> TestResult<()> {
+    let rig = Rig::start()?;
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let adapter = rig.adapter(tx)?;
+    handle(&adapter, json!({"t": "hello", "v": 1}))?;
+    adapter.post(&post("mail", "Mail", true))?;
+    handle(&adapter, json!({"t": "sync", "keys": ["mail"]}))?;
+    adapter.post(&post("chat", "Chat", false))?;
+    let calls = rig.calls.lock().unwrap();
+    assert_eq!(calls.notify.len(), 2);
+    let restored = &calls.notify[0].hints;
+    assert_eq!(restored["suppress-sound"], OwnedValue::from(true));
+    assert!(restored.contains_key("x-marathon-seen"));
+    let posted = &calls.notify[1].hints;
+    assert!(
+        !posted.contains_key("x-marathon-seen"),
+        "after the sync, a post is news"
+    );
+    Ok(())
+}
+
+/// Gmail after a restart: a summary and dozens of mails in two seconds.
+#[test]
+fn a_burst_from_one_app_is_announced_once() -> TestResult<()> {
+    let rig = Rig::start()?;
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let adapter = rig.adapter(tx)?;
+    for key in ["one", "two", "three"] {
+        adapter.post(&post(key, key, true))?;
+    }
+    let other = json!({"key": "other", "pkg": "org.example.Other", "title": "Other"});
+    adapter.post(&messages::post(other.as_object().unwrap()).unwrap())?;
+    let calls = rig.calls.lock().unwrap();
+    let quiet: Vec<bool> = calls
+        .notify
+        .iter()
+        .map(|call| call.hints.contains_key("x-marathon-seen"))
+        .collect();
+    assert_eq!(quiet, [false, true, true, false]);
+    assert_eq!(
+        calls.notify[1].hints["suppress-sound"],
+        OwnedValue::from(true)
+    );
+    Ok(())
+}
