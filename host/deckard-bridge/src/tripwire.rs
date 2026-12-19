@@ -20,12 +20,20 @@ pub fn check() {
     let Some((pid, rss)) = runaway(Path::new("/proc")) else {
         return;
     };
-    eprintln!(
-        "deckard-bridge: composer {pid} holds {} MB; killing it",
-        rss >> 10
-    );
-    if let Some(pid) = Pid::from_raw(pid) {
-        let _ = kill_process(pid, Signal::KILL);
+    let Some(target) = Pid::from_raw(pid) else {
+        return;
+    };
+    // The composer runs as the session's uid, so this works unless Android
+    // has its own user namespace (userns = True), where it gets EPERM.
+    match kill_process(target, Signal::KILL) {
+        Ok(()) => eprintln!(
+            "deckard-bridge: composer {pid} held {} MB; killed it",
+            rss >> 10
+        ),
+        Err(error) => eprintln!(
+            "deckard-bridge: composer {pid} holds {} MB and could not be killed: {error}",
+            rss >> 10
+        ),
     }
 }
 
