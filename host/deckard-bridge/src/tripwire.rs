@@ -2,73 +2,46 @@
 //! restarts it with SurfaceFlinger; a runaway (2-3 GB within minutes on the
 //! Jolla) otherwise starved the whole phone. Android's own init cannot cap it:
 //! the container has no memory controller of its own.
+//!
+//! The reclaimer looks each time memory runs short, so the phone never wakes
+//! just to look.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
+use std::path::Path;
 
 use rustix::process::{Pid, Signal, kill_process};
 
 /// It runs at 30-60 MB, about 200 MB while showing video.
 const LIMIT_KB: u64 = 1 << 20;
-const POLL: Duration = Duration::from_secs(2);
-/// With Android stopped, how often to look whether it started: a scan of
-/// every process each `POLL` kept an idle phone waking.
-const IDLE: Duration = Duration::from_secs(30);
 const COMPOSER: &[u8] = b"/vendor/bin/hw/android.hardware.graphics.composer@2.1-service\0";
 
-/// Starts watching the composer while Android's cgroup has processes.
-pub fn spawn(cgroup: PathBuf) {
-    thread::spawn(move || {
-        let mut composer = None;
-        loop {
-            if !running(&cgroup) {
-                composer = None;
-                thread::sleep(IDLE);
-                continue;
-            }
-            thread::sleep(POLL);
-            if !composer.is_some_and(is_composer) {
-                composer = find();
-            }
-            let Some(pid) = composer else { continue };
-            if let Some(rss) = rss_kb(pid).filter(|rss| *rss > LIMIT_KB) {
-                eprintln!(
-                    "deckard-bridge: composer {pid} holds {} MB; killing it",
-                    rss >> 10
-                );
-                if let Some(pid) = Pid::from_raw(pid) {
-                    let _ = kill_process(pid, Signal::KILL);
-                }
-                composer = None;
-            }
-        }
-    });
+/// Kills the composer if it holds more than `LIMIT_KB`.
+pub fn check() {
+    let Some((pid, rss)) = runaway(Path::new("/proc")) else {
+        return;
+    };
+    eprintln!(
+        "deckard-bridge: composer {pid} holds {} MB; killing it",
+        rss >> 10
+    );
+    if let Some(pid) = Pid::from_raw(pid) {
+        let _ = kill_process(pid, Signal::KILL);
+    }
 }
 
-fn running(cgroup: &Path) -> bool {
-    fs::read_to_string(cgroup.join("cgroup.events")).is_ok_and(|events| populated(&events))
-}
-
-fn populated(events: &str) -> bool {
-    events.lines().any(|line| line.trim() == "populated 1")
-}
-
-fn is_composer(pid: i32) -> bool {
-    fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| cmdline.starts_with(COMPOSER))
-}
-
-fn find() -> Option<i32> {
-    fs::read_dir("/proc")
+/// The composer under `proc` and its resident kB, if over the limit.
+fn runaway(proc: &Path) -> Option<(i32, u64)> {
+    let pid = fs::read_dir(proc)
         .ok()?
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .find(|pid| is_composer(*pid))
-}
-
-/// Resident memory, kB: VmRSS of /proc/<pid>/status.
-fn rss_kb(pid: i32) -> Option<u64> {
-    parse_rss(&fs::read_to_string(format!("/proc/{pid}/status")).ok()?)
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        .find(|pid| {
+            fs::read(proc.join(format!("{pid}/cmdline")))
+                .is_ok_and(|cmdline| cmdline.starts_with(COMPOSER))
+        })?;
+    let status = fs::read_to_string(proc.join(format!("{pid}/status"))).ok()?;
+    parse_rss(&status)
+        .filter(|rss| *rss > LIMIT_KB)
+        .map(|rss| (pid, rss))
 }
 
 fn parse_rss(status: &str) -> Option<u64> {
@@ -80,6 +53,16 @@ fn parse_rss(status: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn process(proc: &Path, pid: i32, cmdline: &[u8], rss_kb: u64) -> TestResult {
+        let dir = proc.join(pid.to_string());
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("cmdline"), cmdline)?;
+        fs::write(dir.join("status"), format!("VmRSS:\t{rss_kb} kB\n"))?;
+        Ok(())
+    }
+
     #[test]
     fn reads_resident_memory_from_status() {
         let status = "Name:\tcomposer\nVmPeak:\t  99 kB\nVmRSS:\t   31800 kB\nThreads:\t13\n";
@@ -88,10 +71,16 @@ mod tests {
     }
 
     #[test]
-    fn android_runs_while_its_cgroup_is_populated() {
-        assert!(populated("populated 1\nfrozen 0\n"));
-        assert!(!populated("populated 0\nfrozen 0\n"));
-        assert!(!running(Path::new("/nonexistent/lxc.payload.deckard")));
+    fn only_the_composer_over_a_gibibyte_runs_away() -> TestResult {
+        let proc = tempfile::tempdir()?;
+        fs::create_dir(proc.path().join("self"))?;
+        process(proc.path(), 7, b"/system/bin/surfaceflinger\0", 4 << 20)?;
+        process(proc.path(), 9, COMPOSER, LIMIT_KB)?;
+        assert_eq!(runaway(proc.path()), None);
+
+        fs::write(proc.path().join("9/status"), "VmRSS:\t 2097152 kB\n")?;
+        assert_eq!(runaway(proc.path()), Some((9, 2 << 20)));
+        Ok(())
     }
 
     #[test]

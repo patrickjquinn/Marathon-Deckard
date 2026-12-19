@@ -1,7 +1,8 @@
 //! Asks DeckardSystem to end Android's least recently used cached processes
 //! when memory runs short, the job lmkd cannot do on this kernel: the
 //! container going over `memory.high` or `memory.max`, Android stalling on
-//! memory inside the container, or the whole phone stalling.
+//! memory inside the container, or the whole phone stalling. A runaway
+//! composer goes first (`tripwire`).
 
 use std::fs;
 use std::io;
@@ -21,7 +22,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use serde_json::{Map, Value};
 
-use crate::Outbound;
+use crate::{Outbound, tripwire};
 
 const MAX_LOGGED: usize = 8;
 
@@ -123,6 +124,7 @@ impl Reclaimer {
     fn request(&self, reason: Reason) {
         let message = sync::lock(&self.0.policy).request(reason, Instant::now());
         if let Some(message) = message {
+            tripwire::check();
             (self.0.send)(message);
         }
     }
