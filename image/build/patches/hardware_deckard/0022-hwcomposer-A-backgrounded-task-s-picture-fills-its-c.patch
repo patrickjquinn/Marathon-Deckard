@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Tue, 29 Dec 2026 10:17:00 +0000
+Subject: [PATCH] hwcomposer: A backgrounded task's picture fills its card
+
+As one app opens over another, Android can crop the covered task's last
+live frame to a single pixel. The card's saved picture was then attached
+to the same surface with that 1x1 viewport still set, and the card was
+black. Set the viewport to the whole picture at the window's size.
+
+A picture that wasn't written yet was also looked for by allocating and
+mapping a screen-sized buffer on each of up to 180 frames, with the
+compositor waiting. Look for the file first.
+---
+ hwcomposer/wayland-hwc.cpp | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index a9a0c92..95e4f1f 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -109,8 +109,12 @@ buffer::~buffer() {
+  * Android's SnapshotController at transition start, i.e. before the next app
+  * painted over it. Blit it into the SHM card buffer (nearest-neighbour if
+  * sizes differ, RGBA -> wl ARGB8888 swizzle). */
++static std::string task_snapshot_path(const struct window *window) {
++    return "/data/deckard_snapshots/" + window->taskID + ".raw";
++}
++
+ static bool load_task_snapshot_file(struct window *window, struct buffer *buf) {
+-    std::string path = std::string("/data/deckard_snapshots/") + window->taskID + ".raw";
++    std::string path = task_snapshot_path(window);
+     int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+     if (fd < 0)
+         return false;
+@@ -172,6 +176,12 @@ void snapshot_inactive_app_window(struct display *display, struct window *window
+         return;
+     }
+ 
++    /* Not written yet: a screen-sized buffer for each frame of the wait held
++     * up the app in front of this one. */
++    if (access(task_snapshot_path(window).c_str(), R_OK) != 0
++        && ++window->snapshot_file_attempts < kSnapshotFileWaitFrames)
++        return;
++
+     ALOGI("Making inactive window snapshot for %s", window->taskID.c_str());
+ 
+     auto old_buf = window->last_layer_buffer;
+@@ -222,6 +232,14 @@ void snapshot_inactive_app_window(struct display *display, struct window *window
+     ALOGI("Frozen card %s#%s from %s", window->appID.c_str(), window->taskID.c_str(),
+           from_file ? "WMS snapshot" : "buffer readback");
+ 
++    /* The task's last live frame can be cropped to a pixel, as Android hides
++     * it behind the app opening over it: the picture fills the card. */
++    if (window->layers[0].viewport) {
++        const buffer_metadata &picture = window->snapshot_buffer->metadata;
++        wp_viewport_set_source(window->layers[0].viewport, 0, 0,
++                               wl_fixed_from_int(picture.width), wl_fixed_from_int(picture.height));
++        wp_viewport_set_destination(window->layers[0].viewport, display->width, display->height);
++    }
+     wl_surface_attach(surface, window->snapshot_buffer->wl_buffer, 0, 0);
+     wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
+     wl_surface_commit(surface);
+-- 
+2.55.0
+
