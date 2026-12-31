@@ -30,6 +30,8 @@ use zbus::message::Message;
 use zbus::{Connection, Proxy};
 use zbus::{DynamicType, OwnedVariant as OwnedValue, Variant};
 
+use crate::region::Region;
+
 /// Queues a message on the authenticated system channel; false while
 /// DeckardSystem is not connected.
 pub type SendSystem = dyn Fn(Map<String, Value>) -> bool + Send + Sync;
@@ -680,6 +682,7 @@ struct State {
     focus: String,
     switcher: String,
     rotation: u32,
+    region: Region,
     pending: HashMap<String, Pending>,
     saved: VecDeque<(String, PathBuf)>,
 }
@@ -781,9 +784,27 @@ impl Intents {
         state.generation = Some(generation);
         let (focus, switcher, rotation) =
             (state.focus.clone(), state.switcher.clone(), state.rotation);
+        let region = state.region.clone();
         drop(state);
         self.send(json!({"t": "focus", "pkg": focus, "switcher": switcher}));
         self.send(json!({"t": "rotation", "rotation": rotation}));
+        self.send_region(&region);
+    }
+
+    fn send_region(&self, region: &Region) {
+        if !region.locale.is_empty() {
+            self.send(json!({"t": "region", "locale": region.locale, "hours": region.hours}));
+        }
+    }
+
+    /// Marathon's language, country or clock changed: Android follows.
+    pub fn region_changed(&self, region: Region) {
+        let mut state = sync::lock(&self.state);
+        if state.region != region {
+            state.region = region.clone();
+            drop(state);
+            self.send_region(&region);
+        }
     }
 
     /// The Shell turned Android's display: DeckardSystem hears it.

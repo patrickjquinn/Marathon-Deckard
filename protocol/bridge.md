@@ -354,7 +354,9 @@ unlock requirements.
 
 Not a socket message. deckard-bridge writes `/data/deckard/palette`
 (`~/.local/share/waydroid/data/deckard/palette`), one `system_<palette>_<shade>
-#aarrggbb` line for each of Android's 65 system colours. It writes the file
+#aarrggbb` line for each of Android's 65 system colours, and one for each of
+the roles apps read by name since Android 14 (`system_primary_dark`), which
+Android otherwise fills from a wallpaper of its own. It writes the file
 whenever Marathon's ambience highlight changes (`Ambience1.AmbienceChanged`,
 `GetAmbience`), with the same generator as DeckardPalette's gen-palette.py
 (`host/deckard-core/src/palette.rs`, checked against it in its tests). Android's
@@ -363,7 +365,7 @@ whenever Marathon's ambience highlight changes (`Ambience1.AmbienceChanged`,
 overlay `android:deckard_ambience` on `android` with those colours and enables
 it, in a single overlay-manager transaction (enabling also makes it the
 highest priority, above DeckardPalette). Lines that don't match
-`system_(accent[123]|neutral[12])_N #AARRGGBB` are ignored.
+`system_[a-z0-9_]+ #AARRGGBB` are ignored, and so is anything past 200 lines.
 
 ## IME channel
 
@@ -475,6 +477,7 @@ transfers older than 30 days at start.
 | `hello` | `v` | |
 | `picked` | `id`, `ok`, `files` | The answer to a `pick`. For `open` and `capture`, `files` (`[{name, size}]`) are in `xfer/<id>/`. For `save`, one `{name}`: DeckardSystem creates the empty file there and gives the app write access. `ok` false: cancelled or failed. |
 | `focus` | `pkg` | Marathon has `waydroid.<pkg>` in front (deckard-bridge follows `org.marathonos.Shell.Navigation1.ForegroundAppChanged`; sent on every change and on connect). Android's focus normally follows the hwcomposer's `wl_keyboard.enter`; when that never came, DeckardSystem calls `setFocusedTask` on the package's top visible task, 150 ms later, unless Android already has it focused. |
+| `region` | `locale`, `hours` | Marathon's language and country (`en-IE`: the language setting, with the time zone's country if it names none) and its clock: `12`, `24`, or empty for the locale's own. Sent on connect and on every change; DeckardSystem applies what changed since it last did, so a language or clock picked in Android's Settings stays until then. |
 | `uninstall` | `id`, `pkg`, `updates` | `Packages.UninstallPackage`: remove an app the person installed, through `PackageInstaller.uninstall` as the system uid, so with no confirmation whoever installed it. System apps and Deckard's own are refused. With `updates` (`Packages.UninstallUpdates`): remove the updates installed over a system app, which returns it to the image's copy; refused when there are none. |
 | `media_scan` | `paths` (at most 64) | Folders of Marathon's shared storage, as Android sees them (`/storage/emulated/0/<Documents, Download, Pictures, Music, Movies or DCIM>[/…]`), that changed on the host. DeckardSystem calls `MediaStore.scanFile` on each; other paths are ignored. |
 | `reclaim` | `id`, `count` (1–8), `reason` | Memory is short: end up to `count` cached app processes, least recently used first. Only processes ActivityManager ranks `IMPORTANCE_CACHED`, with an app uid (10000 and up) and not Deckard's own, are candidates; each goes through `killPids` without `secure`, which re-checks its adj and spares one that came forward. deckard-bridge sends it when the container's `memory.events` `high` or `max` counter rises, on a PSI trigger on the container's `memory.pressure` (`some 1000000 10000000`, 10 % of 10 s) or the phone's `/proc/pressure/memory` (`some 2000000 10000000`, the shell's avg10 High level), with `count` 2, at most once every 2 s, or 10 s after a reclaim that found nothing. |

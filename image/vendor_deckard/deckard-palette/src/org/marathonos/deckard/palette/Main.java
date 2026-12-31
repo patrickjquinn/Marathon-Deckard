@@ -21,15 +21,16 @@ import java.io.IOException;
 public final class Main {
     private static final String OWNER = "android";
     private static final String NAME = "deckard_ambience";
+    private static final int MAX = 200;
 
     public static void main(String[] args) throws Exception {
         String path = args.length > 0 ? args[0] : "/data/deckard/palette";
         FabricatedOverlay.Builder builder = new FabricatedOverlay.Builder(OWNER, NAME, "android");
         int count = 0;
         try (BufferedReader in = new BufferedReader(new FileReader(path))) {
-            for (String line; (line = in.readLine()) != null && count < 65; ) {
+            for (String line; (line = in.readLine()) != null && count < MAX; ) {
                 String[] f = line.trim().split("\\s+");
-                if (f.length != 2 || !f[0].matches("system_(accent[123]|neutral[12])_[0-9]{1,4}")
+                if (f.length != 2 || !f[0].matches("system_[a-z0-9_]{1,60}")
                         || !f[1].matches("#[0-9a-fA-F]{8}"))
                     continue;
                 builder.setResourceValue("android:color/" + f[0], TypedValue.TYPE_INT_COLOR_ARGB8,

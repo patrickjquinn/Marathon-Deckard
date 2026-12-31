@@ -133,6 +133,8 @@ final class HostLink {
             PermissionPrompts.handle(m);
         else if ("rotation".equals(m.optString("t")))
             Rotation.handle(m);
+        else if ("region".equals(m.optString("t")))
+            Region.handle(m);
     }
 
     private void onDisconnected() {

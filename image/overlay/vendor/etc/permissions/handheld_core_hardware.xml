@@ -36,11 +36,19 @@
     <feature name="android.software.app_widgets" />
     <feature name="android.software.home_screen" />
     <feature name="android.software.input_methods" />
-    <feature name="android.software.picture_in_picture" notLowRam="true" />
     <feature name="android.software.activities_on_secondary_displays" notLowRam="true" />
     <feature name="android.software.autofill" />
     <feature name="android.software.cant_save_state" />
     <feature name="android.software.secure_lock_screen" />
     <feature name="android.software.window_magnification" />
     <feature name="android.software.device_admin" />
+
+    <!-- Marathon has no floating window: an app that went into one stayed
+         there, paused behind its last picture and out of the switcher's
+         reach. Told so, apps pause or play on in the background instead. -->
+    <unavailable-feature name="android.software.picture_in_picture" />
+    <!-- The image declares these for every phone; none here has them. -->
+    <unavailable-feature name="android.hardware.sensor.ambient_temperature" />
+    <unavailable-feature name="android.hardware.sensor.barometer" />
+    <unavailable-feature name="android.hardware.sensor.relative_humidity" />
 </permissions>
