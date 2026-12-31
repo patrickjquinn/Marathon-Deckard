@@ -11,7 +11,7 @@ Only the parts that make apps work are in, and Marathon owns location.
 
 | Where | What |
 |---|---|
-| `/system/priv-app/GmsCore` | microG Services `com.google.android.gms` 0.3.18.252432 (versionCode 252432036), the release APK unchanged, with its arm64 native code unpacked into `lib/arm64/` (Android never extracts a system app's libraries) |
+| `/system/priv-app/GmsCore` | microG Services `com.google.android.gms` 0.3.19.252432 (versionCode 252432038), the release APK unchanged, with its arm64 native code unpacked into `lib/arm64/` (Android never extracts a system app's libraries) |
 | `/system/priv-app/FakeStore` | microG Companion `com.android.vending` 84022636: licence checks, in-app billing and asset delivery answers, and the "Play Store is installed" check many apps make |
 | `/system/etc/permissions/privapp-permissions-microg.xml` | The privileged permissions, each granted or denied (below) |
 | `/system/etc/sysconfig/microg.xml` | microG on Doze's allowlist and the data saver's, so push keeps its connection and microG needs no foreground-service notification |
