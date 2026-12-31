@@ -30,12 +30,12 @@ const POWER_INTERFACE: &str = "org.marathonos.Shell.Power1";
 const AMBIENCE_PATH: &str = "/org/marathonos/Shell/Ambience";
 const AMBIENCE_INTERFACE: &str = "org.marathonos.Shell.Ambience1";
 const HIGHLIGHT: &str = "/desktop/jolla/theme/color/highlight";
-const SETTINGS_PATH: &str = "/org/marathonos/Shell/Settings";
-const SETTINGS_INTERFACE: &str = "org.marathonos.Shell.Settings1";
+pub(crate) const SETTINGS_PATH: &str = "/org/marathonos/Shell/Settings";
+pub(crate) const SETTINGS_INTERFACE: &str = "org.marathonos.Shell.Settings1";
 const ANDROID_THEMING: &str = "androidTheming";
 const NFC_ENABLED: &str = "nfcEnabled";
 
-type State = HashMap<String, OwnedValue>;
+pub(crate) type State = HashMap<String, OwnedValue>;
 
 /// Replaces `path` by a rename, which deckard-watch sees as one `moved_to`.
 /// Returns whether the content changed.
@@ -296,7 +296,7 @@ fn refresh_palette(bus: &Connection, path: &Path) {
     write(path, &content, &done);
 }
 
-/// Writes Android's 65 system colours for the current ambience highlight to
+/// Writes Android's system colours for the current ambience highlight to
 /// `path`, or nothing while Android's theming is off, again whenever the
 /// ambience, that switch or the Shell's bus owner changes.
 ///
@@ -403,7 +403,8 @@ fn density_percent(user: f64, default: f64) -> Option<u32> {
     (user > 0.0 && default > 0.0 && (25.0..=400.0).contains(&percent)).then_some(percent as u32)
 }
 
-fn interface_size(bus: &Connection) -> Option<u32> {
+/// The Shell's settings, by name.
+pub(crate) fn settings(bus: &Connection) -> Option<State> {
     let reply = bus.call_method(
         Some(SHELL_BUS_NAME),
         SETTINGS_PATH,
@@ -411,10 +412,14 @@ fn interface_size(bus: &Connection) -> Option<u32> {
         "GetState",
         &(),
     );
-    let state = zbus::block_on(reply)
+    zbus::block_on(reply)
         .and_then(|reply| reply.body().deserialize::<State>())
-        .inspect_err(|error| eprintln!("deckard-bridge: cannot read the interface size: {error}"))
-        .ok()?;
+        .inspect_err(|error| eprintln!("deckard-bridge: cannot read the Shell's settings: {error}"))
+        .ok()
+}
+
+fn interface_size(bus: &Connection) -> Option<u32> {
+    let state = settings(bus)?;
     let scale = |name: &str| {
         let value = state.get(name).and_then(|value| f64::try_from(value).ok());
         if value.is_none() {

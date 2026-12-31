@@ -13,6 +13,7 @@ pub mod notifications;
 pub mod packages;
 pub mod prompts;
 pub mod reclaim;
+pub mod region;
 pub mod runtime;
 pub mod sharing;
 pub mod shell_sync;

@@ -71,6 +71,15 @@ trait Navigation {
     fn show_android_app(&self, app_id: &str) -> zbus::Result<bool>;
 }
 
+#[zbus::proxy(
+    interface = "org.marathonos.Deckard1",
+    default_service = "org.marathonos.Deckard",
+    default_path = "/org/marathonos/Deckard"
+)]
+trait Bridge {
+    fn launch_app(&self, pkg: &str) -> zbus::Result<bool>;
+}
+
 fn restarted(before: Option<&str>, now: Option<&str>) -> bool {
     matches!((before, now), (Some(before), Some(now)) if before != now)
 }
@@ -251,8 +260,14 @@ impl NativeBackend {
         }
         self.wake()?.setprop(prop!("active_apps"), package)?;
         self.show_android_app(package)?;
+        let started = zbus::block_on(async {
+            let bridge = BridgeProxy::new(&self.session_bus).await?;
+            bridge.launch_app(package).await
+        });
         let platform = self.platform()?;
-        platform.launch_app(package)?;
+        if !matches!(started, Ok(true)) {
+            platform.launch_app(package)?;
+        }
         immersive(platform)
     }
 

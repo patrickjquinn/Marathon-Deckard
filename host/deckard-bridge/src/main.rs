@@ -20,6 +20,7 @@ use deckard_bridge::notifications::Notifications;
 use deckard_bridge::packages::PackageBridge;
 use deckard_bridge::prompts::PermissionPrompts;
 use deckard_bridge::reclaim::Reclaimer;
+use deckard_bridge::region;
 use deckard_bridge::runtime::{self, Runtime};
 use deckard_bridge::sharing::Sharing;
 use deckard_bridge::shell_sync;
@@ -346,6 +347,7 @@ fn main() -> Result<(), Error> {
         .unwrap_or_else(|| home.join("Pictures"))
         .join("Marathon");
     let intents = Intents::start(bus.clone(), Arc::clone(&to_system), xfer.clone(), camera);
+    let region_intents = intents.clone();
     let sharing = Sharing::new(bus.clone(), Arc::clone(&to_system), xfer);
     zbus::block_on(bus.object_server().at(OBJECT_PATH, sharing.clone()))?;
     let location = match bus::system() {
@@ -420,6 +422,8 @@ fn main() -> Result<(), Error> {
     deckard_bridge::report("NFC screen sync failed", screen);
     let density = shell_sync::sync_density(&bus, &data.join("deckard/density"));
     deckard_bridge::report("density sync failed", density);
+    let region = region::follow(&bus, move |region| region_intents.region_changed(region));
+    deckard_bridge::report("region sync failed", region);
     let marker = dirs::runtime_dir()
         .unwrap_or_else(env::temp_dir)
         .join("deckard-login");

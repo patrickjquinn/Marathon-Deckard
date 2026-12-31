@@ -1,6 +1,7 @@
 package org.marathonos.deckard.system;
 
 import android.app.ActivityManager;
+import android.app.ActivityOptions;
 import android.app.AppOpsManager;
 import android.app.NotificationManager;
 import android.app.admin.DevicePolicyManager;
@@ -26,6 +27,7 @@ import android.os.storage.StorageManager;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.accessibility.AccessibilityManager;
+import android.window.SplashScreen;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -115,6 +117,7 @@ final class Manage {
         switch (op) {
             case "info":
                 return new JSONObject().put("release", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT);
+            case "launch": launch(c, pkg); return null;
             case "app": return app(c, managedApp(c, pkg));
             case "perm": permission(c, managedApp(c, pkg), names(m.optJSONArray("permissions")), m.optBoolean("granted")); return null;
             case "perm_apps": return new JSONObject().put("apps", permissionApps(c, names(m.optJSONArray("permissions"))));
@@ -133,6 +136,20 @@ final class Manage {
             case "gms_open": GoogleServices.open(c, m.optString("page")); return null;
             default: throw new IllegalArgumentException("unknown request");
         }
+    }
+
+    /**
+     * Opens pkg as its icon does. Marathon shows the app's icon until its
+     * window is there, so Android's own splash is its plain background: a
+     * second, bigger icon came between the first and the app.
+     */
+    private static void launch(Context c, String pkg) {
+        Intent app = c.getPackageManager().getLaunchIntentForPackage(pkg);
+        if (app == null)
+            throw new IllegalArgumentException("no launcher activity");
+        ActivityOptions options = ActivityOptions.makeBasic();
+        options.setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_SOLID_COLOR);
+        c.startActivity(app.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED), options.toBundle());
     }
 
     /**

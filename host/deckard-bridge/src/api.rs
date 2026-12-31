@@ -33,6 +33,8 @@ const SYSTEMD: Endpoint<'static> = (
     runtime::MANAGER_PATH,
     runtime::MANAGER,
 );
+/// Android answers a launch once the activity is asked for, not drawn.
+const LAUNCH_WAIT: Duration = Duration::from_secs(3);
 const RESET_HELPER: &str = "/usr/libexec/deckard-reset";
 const MAX_ICON_BYTES: usize = 512 * 1024;
 
@@ -300,6 +302,17 @@ impl SettingsApi {
         valid(matches!(mode, "unrestricted" | "optimized"))?;
         let args = json!({"mode": mode});
         self.change("battery", pkg, args, header).await
+    }
+
+    /// Starts `pkg` as a tap on its icon does, its splash without an icon of
+    /// its own under the Shell's. False if Android did not: deckard-launch
+    /// then asks Android's platform service.
+    async fn launch_app(&self, pkg: &str) -> Result<bool> {
+        valid(ids::is_package_name(pkg))?;
+        let args = crate::object(json!({"pkg": pkg}));
+        let asked = self.manage.request("launch", args);
+        let started = crate::intents::within(LAUNCH_WAIT, asked).await;
+        Ok(matches!(started, Some(Ok(_))))
     }
 
     async fn force_stop(&self, pkg: &str, #[zbus(header)] header: Header<'_>) -> Result<()> {

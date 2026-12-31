@@ -1,4 +1,5 @@
-//! Android's 65 Material You system colours from the Shell's highlight.
+//! Android's Material You system colours from the Shell's highlight: the 65
+//! shades, and the roles that apps have read by name since Android 14.
 
 use std::fmt::Write;
 
@@ -145,12 +146,76 @@ pub fn generate(highlight: Color, theme: Theme) -> Vec<(String, Color)> {
     output
 }
 
+/// The `system_*` roles apps read since Android 14 (`system_primary_dark`),
+/// which Android otherwise fills from its own wallpaper: Material 3's tones
+/// of the same ramps, on the Shell's surfaces in the dark.
+#[must_use]
+pub fn roles(highlight: Color, theme: Theme) -> Vec<(String, Color)> {
+    let (chroma, hue) = to_lch(highlight);
+    let (_, grey_hue) = to_lch(theme.elevation3);
+    let accent = |lightness| tone(lightness, chroma, hue);
+    let secondary = |lightness| tone(lightness, 16.0, hue);
+    let neutral = |lightness| tone(lightness, 1.5, grey_hue);
+    let variant = |lightness| tone(lightness, 4.0, hue);
+    let (white, black) = (Color([255; 3]), Color([0; 3]));
+    let mut output = Vec::new();
+    let mut pair = |name: &str, dark, light| {
+        output.push((format!("system_{name}_dark"), dark));
+        output.push((format!("system_{name}_light"), light));
+    };
+    type Ramp<'a> = &'a dyn Fn(f64) -> Color;
+    let ramps: [(&str, Ramp, Color); 3] = [
+        ("primary", &accent, highlight),
+        ("secondary", &secondary, secondary(80.0)),
+        ("tertiary", &accent, highlight),
+    ];
+    for (name, ramp, dark) in &ramps {
+        pair(name, *dark, ramp(40.0));
+        pair(&format!("on_{name}"), theme.text_on_accent, white);
+        pair(&format!("{name}_container"), ramp(30.0), ramp(90.0));
+        pair(&format!("on_{name}_container"), ramp(90.0), ramp(10.0));
+        pair(&format!("palette_key_color_{name}"), ramp(50.0), ramp(50.0));
+    }
+    pair("inverse_primary", accent(40.0), highlight);
+    pair("surface_tint", highlight, accent(40.0));
+    pair("control_activated", accent(30.0), accent(90.0));
+    pair("background", theme.background, neutral(98.0));
+    pair("on_background", white, neutral(10.0));
+    pair("surface", theme.background, neutral(98.0));
+    pair("on_surface", white, neutral(10.0));
+    pair("surface_dim", theme.background, neutral(87.0));
+    pair("surface_bright", theme.elevation5, neutral(98.0));
+    pair("surface_container_lowest", black, white);
+    pair("surface_container_low", theme.elevation1, neutral(96.0));
+    pair("surface_container", theme.elevation2, neutral(94.0));
+    pair("surface_container_high", theme.elevation3, neutral(92.0));
+    pair("surface_container_highest", theme.elevation4, neutral(90.0));
+    pair("surface_variant", theme.elevation5, variant(90.0));
+    pair("on_surface_variant", variant(80.0), variant(30.0));
+    pair("outline", variant(60.0), variant(50.0));
+    pair("outline_variant", variant(30.0), variant(80.0));
+    pair("inverse_surface", neutral(90.0), neutral(20.0));
+    pair("inverse_on_surface", neutral(20.0), neutral(95.0));
+    for (name, ramp, _) in &ramps {
+        for (role, color) in [
+            (format!("{name}_fixed"), ramp(90.0)),
+            (format!("{name}_fixed_dim"), ramp(80.0)),
+            (format!("on_{name}_fixed"), ramp(10.0)),
+            (format!("on_{name}_fixed_variant"), ramp(30.0)),
+        ] {
+            output.push((format!("system_{role}"), color));
+        }
+    }
+    output
+}
+
 /// The colours as DeckardSystem's runtime palette file: `name #ffrrggbb`
 /// per line.
 #[must_use]
 pub fn runtime_file(highlight: Color, theme: Theme) -> String {
     let mut file = String::new();
-    for (name, color) in generate(highlight, theme) {
+    let colors = generate(highlight, theme);
+    for (name, color) in colors.into_iter().chain(roles(highlight, theme)) {
         let _ = writeln!(file, "{name} #ff{}", hex::encode(color.0));
     }
     file
@@ -190,10 +255,47 @@ mod tests {
         assert_eq!(value("system_neutral1_900"), Color([4; 3]));
         assert_eq!(value("system_accent1_800"), Color([0; 3]));
         assert_ne!(value("system_accent1_500"), highlight);
-        assert_eq!(
-            runtime_file(highlight, Theme::default()).lines().count(),
-            65
-        );
+        assert!(runtime_file(highlight, Theme::default()).lines().count() > 65);
+    }
+
+    /// WCAG's relative luminance.
+    fn luminance(color: Color) -> f64 {
+        let linear: LinSrgb<f64> = Srgb::from(color.0).into_format::<f64>().into_linear();
+        0.2126 * linear.red + 0.7152 * linear.green + 0.0722 * linear.blue
+    }
+
+    #[test]
+    fn the_roles_follow_the_highlight_and_read_on_their_surfaces() {
+        for highlight in [[0xa9, 0xc8, 0xf5], [0x7d, 0xf0, 0xd4], [255, 0x6b, 0x9d]] {
+            let roles = roles(Color(highlight), Theme::default());
+            let role = |name: &str| {
+                let name = format!("system_{name}");
+                roles.iter().find(|(key, _)| *key == name).unwrap().1
+            };
+            assert_eq!(role("primary_dark"), Color(highlight));
+            assert_eq!(role("surface_dark"), Theme::default().background);
+            for scheme in ["dark", "light"] {
+                for (text, surface) in [
+                    ("on_primary", "primary"),
+                    ("on_secondary", "secondary"),
+                    ("on_primary_container", "primary_container"),
+                    ("on_secondary_container", "secondary_container"),
+                    ("on_surface", "surface_container_highest"),
+                    ("on_surface_variant", "surface_container_highest"),
+                    ("primary", "surface"),
+                    ("inverse_on_surface", "inverse_surface"),
+                ] {
+                    let shade = |name: &str| luminance(role(&format!("{name}_{scheme}"))) + 0.05;
+                    let (text, surface) = (shade(text), shade(surface));
+                    let contrast = text.max(surface) / text.min(surface);
+                    assert!(contrast >= 4.5, "{highlight:?} {scheme}: {contrast:.1}");
+                }
+            }
+            let mut names: Vec<_> = roles.iter().map(|(name, _)| name).collect();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), roles.len());
+        }
     }
 
     #[test]
