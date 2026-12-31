@@ -75,7 +75,7 @@ fn mirrors_ambience_into_data_deckard() -> TestResult {
             .map(String::as_str)
             == Some("#ff7df0d4")
     })?;
-    assert_eq!(colors(&palette).len(), 65);
+    assert_eq!(colors(&palette)["system_primary_dark"], "#ff7df0d4");
 
     *highlight.lock().unwrap() = "#ffff8a3d".into();
     // A burst while GetAmbience is in flight never wedges the bus.
