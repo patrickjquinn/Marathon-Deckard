@@ -62,6 +62,8 @@ final class WindowFit {
 
     private static final Runnable FIT = WindowFit::fitAll;
     private static final Runnable ORPHANS = WindowFit::removeOrphans;
+    private static final Runnable OVER = WindowFit::tellOver;
+    private static String toldOver = "";
 
     static void start() {
         handler = new Handler(Looper.getMainLooper());
@@ -145,6 +147,8 @@ final class WindowFit {
         handler.postDelayed(FIT, SETTLE_MS);
         handler.removeCallbacks(ORPHANS);
         handler.postDelayed(ORPHANS, SETTLE_MS);
+        handler.removeCallbacks(OVER);
+        handler.postDelayed(OVER, SETTLE_MS);
     }
 
     /**
@@ -172,6 +176,37 @@ final class WindowFit {
             }
         } catch (Throwable t) {
             Log.w(TAG, "orphan check failed", t);
+        }
+    }
+
+    /**
+     * A see-through activity in a task of its own (an install prompt, "open
+     * with") leaves the task below it visible; Marathon, which shows one
+     * task's window at a time, draws that one under it.
+     */
+    private static void tellOver() {
+        try {
+            String over = null, under = "";
+            for (Object root : (List<?>) getAllRootTaskInfos.invoke(atm)) {
+                if (intField(root, "displayId") != DISPLAY || !isVisible(root)) continue;
+                Object windowConfig = windowConfiguration(root);
+                int type = (int) windowConfig.getClass().getMethod("getActivityType").invoke(windowConfig);
+                ComponentName base = component(root, "baseActivity");
+                if (type != ACTIVITY_TYPE_STANDARD || base == null) continue;
+                if (over != null) {
+                    under = base.getPackageName();
+                    break;
+                }
+                over = base.getPackageName();
+                if (over.equals(SWITCHER.getPackageName())) return;
+            }
+            if (over == null || under.equals(over)) under = "";
+            if (under.isEmpty()) over = "";
+            if (toldOver.equals(over + "/" + under)) return;
+            toldOver = over + "/" + under;
+            HostLink.get().send(new org.json.JSONObject().put("t", "over").put("pkg", over).put("under", under));
+        } catch (Throwable t) {
+            Log.w(TAG, "windows below unknown", t);
         }
     }
 

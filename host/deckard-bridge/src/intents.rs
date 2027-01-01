@@ -864,6 +864,7 @@ impl Intents {
             "pick" => self.pick(m),
             "follow" => self.follow(json::string(m, "pkg")),
             "bars" => self.bars(json::string(m, "pkg"), json::boolean(m, "hidden")),
+            "over" => self.over(json::string(m, "pkg"), json::string(m, "under")),
             "pick_done" => self.pick_done(json::string(m, "id")),
             "pick_cancel" => {
                 sync::lock(&self.state)
@@ -910,6 +911,25 @@ impl Intents {
             );
             if let Err(error) = tell.await {
                 eprintln!("deckard-bridge: SetAppWindowFullscreen({id}) failed: {error}");
+            }
+        });
+    }
+
+    /// A see-through window stands over another app's, or none does.
+    fn over(&self, pkg: &str, under: &str) {
+        let id = |pkg: &str| match pkg {
+            "" => Some(String::new()),
+            _ => ids::is_package_name(pkg).then(|| keel::app_id(pkg)),
+        };
+        let (Some(over), Some(under)) = (id(pkg), id(under)) else {
+            return;
+        };
+        let bus = self.bus.clone();
+        self.tasks.spawn(&self.bus, "deckard-over", async move {
+            let body = (over.as_str(), under.as_str());
+            let tell = call(&bus, NAVIGATION, "SetAppWindowOver", &body, FOLLOW_TIMEOUT);
+            if let Err(error) = tell.await {
+                eprintln!("deckard-bridge: SetAppWindowOver({over}) failed: {error}");
             }
         });
     }
