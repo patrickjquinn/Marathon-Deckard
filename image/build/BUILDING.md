@@ -16,7 +16,8 @@ The arm64-host patch set started from
 1. Source: `repo init -u https://github.com/LineageOS/android -b lineage-23.2
    --depth=1 -g default,-darwin,-mips`, add Waydroid's local manifests
    (`vendor/extra/manifest_scripts/manifests-36` of
-   waydroid/android_vendor_waydroid dev/lineage-23.2) and Deckard's
+   waydroid/android_vendor_waydroid at the commit `03-deckard.xml` pins) and
+   Deckard's
    `manifests/03-deckard.xml`, which checks Waydroid's device and hardware
    projects out under Deckard's names and leaves out the two it does not
    build, then `repo sync`.

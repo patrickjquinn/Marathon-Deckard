@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Deckard's names for Waydroid's device and hardware projects, and the
-     two Waydroid projects the image does not build. -->
+     two Waydroid projects the image does not build. Waydroid's projects are
+     pinned to the newest commits Deckard's patches apply to: on 29 December
+     2026 its branch replaced SurfaceFlinger with its own compositor. -->
 <manifest>
   <remove-project name="waydroid/android_device_waydroid_waydroid" />
   <remove-project name="waydroid/android_hardware_waydroid" />
   <remove-project name="WayDroid-ATV/android_frameworks_waydroid" />
   <remove-project name="WayDroid-ATV/android_packages_apps_WaydroidUpdater" />
-  <project path="device/deckard/deckard" name="waydroid/android_device_waydroid_waydroid" remote="ghub" clone-depth="1" revision="refs/heads/dev/lineage-23.2" />
-  <!-- Pinned: patches/hardware_deckard is made on this commit, and the
-       branch has moved past it (#64). -->
+  <project path="device/deckard/deckard" name="waydroid/android_device_waydroid_waydroid" remote="ghub" clone-depth="1" revision="afa3da5d4de033bfde357939463fdb59f1f6b9f3" upstream="refs/heads/dev/lineage-23.2" />
   <project path="hardware/deckard" name="waydroid/android_hardware_waydroid" remote="ghub" clone-depth="1" revision="e584b71ba4c9e52ec1b22deadeddc5645c73bcb7" upstream="refs/heads/dev/lineage-23.2" />
+  <extend-project name="waydroid/android_vendor_waydroid" revision="30be5154f7543a11b745639ccc1b25d02d427def" upstream="refs/heads/dev/lineage-23.2" />
+  <extend-project name="waydroid/android_vendor_waydroid_init" revision="8d1d42cf42c567c6944f68970faab7a578e9c0ad" upstream="refs/heads/dev/lineage-23.2" />
 </manifest>
