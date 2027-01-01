@@ -261,6 +261,40 @@ fn an_app_the_shell_will_not_show_is_told_unshown() {
     }
 }
 
+struct Over(std::sync::mpsc::Sender<(String, String)>);
+
+#[interface(name = "org.marathonos.Shell.Navigation1")]
+impl Over {
+    fn set_app_window_over(&self, app_id: String, under_id: String) {
+        self.0.send((app_id, under_id)).unwrap();
+    }
+}
+
+#[test]
+fn the_shell_hears_which_app_a_see_through_window_covers() {
+    let Some(_bus) = private_bus() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let (tell, heard) = std::sync::mpsc::channel();
+    let shell = serve(
+        "org.marathonos.Shell",
+        "/org/marathonos/Shell/Navigation",
+        Over(tell),
+    );
+    let (_bus, intents, _sent) = start(&dir.path().join("xfer"), dir.path());
+    let over = |pkg, under| send(&intents, json!({"t":"over","pkg":pkg,"under":under}));
+    over("com.example.prompt", "../evil");
+    over("com.example.prompt", "com.example.store");
+    let (app, under) = heard.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(app.ends_with(".com.example.prompt"), "{app}");
+    assert!(under.ends_with(".com.example.store"), "{under}");
+    over("", "");
+    assert_eq!(
+        heard.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (String::new(), String::new())
+    );
+    zbus::block_on(shell.release_name("org.marathonos.Shell")).unwrap();
+}
+
 struct Bars(std::sync::mpsc::Sender<(String, bool)>);
 
 #[interface(name = "org.marathonos.Shell.Navigation1")]

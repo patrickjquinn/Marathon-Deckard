@@ -864,6 +864,7 @@ impl Intents {
             "pick" => self.pick(m),
             "follow" => self.follow(json::string(m, "pkg")),
             "bars" => self.bars(json::string(m, "pkg"), json::boolean(m, "hidden")),
+            "over" => self.over(json::string(m, "pkg"), json::string(m, "under")),
             "pick_done" => self.pick_done(json::string(m, "id")),
             "pick_cancel" => {
                 sync::lock(&self.state)
@@ -910,6 +911,25 @@ impl Intents {
             );
             if let Err(error) = tell.await {
                 eprintln!("deckard-bridge: SetAppWindowFullscreen({id}) failed: {error}");
+            }
+        });
+    }
+
+    /// A see-through window stands over another app's, or none does.
+    fn over(&self, pkg: &str, under: &str) {
+        let id = |pkg: &str| match pkg {
+            "" => Some(String::new()),
+            _ => ids::is_package_name(pkg).then(|| keel::app_id(pkg)),
+        };
+        let (Some(over), Some(under)) = (id(pkg), id(under)) else {
+            return;
+        };
+        let bus = self.bus.clone();
+        self.tasks.spawn(&self.bus, "deckard-over", async move {
+            let body = (over.as_str(), under.as_str());
+            let tell = call(&bus, NAVIGATION, "SetAppWindowOver", &body, FOLLOW_TIMEOUT);
+            if let Err(error) = tell.await {
+                eprintln!("deckard-bridge: SetAppWindowOver({over}) failed: {error}");
             }
         });
     }
@@ -1035,13 +1055,14 @@ impl Intents {
         let path = self.request_path(id)?;
         let request = Proxy::new(&self.bus, PORTAL, path, REQUEST).await?;
         let mut responses = request.receive_signal("Response").await?;
-        let (method, title) = match ask {
-            Ask::Save => ("SaveFile", "Save"),
-            _ => ("OpenFile", "Open"),
+        let method = match ask {
+            Ask::Save => "SaveFile",
+            _ => "OpenFile",
         };
         let chooser = "org.freedesktop.portal.FileChooser";
         let chooser = (PORTAL, "/org/freedesktop/portal/desktop", chooser);
-        let body = ("", title, options);
+        // No title: the chooser says what is asked for.
+        let body = ("", "", options);
         call(&self.bus, chooser, method, &body, CALL_TIMEOUT).await?;
         let Some(response) = responses.next().await else {
             return Ok(Vec::new());
