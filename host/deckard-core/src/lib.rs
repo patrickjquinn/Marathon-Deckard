@@ -12,6 +12,7 @@ pub mod runtime_state;
 pub mod sync;
 pub mod transport;
 pub mod validate;
+pub mod vibration;
 
 /// Why a value from Android was rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
