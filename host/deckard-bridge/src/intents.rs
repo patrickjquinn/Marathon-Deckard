@@ -863,6 +863,7 @@ impl Intents {
             "open" => self.open(m),
             "pick" => self.pick(m),
             "follow" => self.follow(json::string(m, "pkg")),
+            "bars" => self.bars(json::string(m, "pkg"), json::boolean(m, "hidden")),
             "pick_done" => self.pick_done(json::string(m, "id")),
             "pick_cancel" => {
                 sync::lock(&self.state)
@@ -887,6 +888,28 @@ impl Intents {
             if !expect_window(&this.bus, &id, FOLLOW_TIMEOUT).await {
                 eprintln!("deckard-bridge: the Shell would not show {id}");
                 this.send(json!({"t": "unshown", "pkg": pkg}));
+            }
+        });
+    }
+
+    /// The app in front asks for the whole screen (a video, a game), or is
+    /// done with it: the bars are Marathon's.
+    fn bars(&self, pkg: &str, hidden: bool) {
+        if !ids::is_package_name(pkg) {
+            return;
+        }
+        let (id, bus) = (keel::app_id(pkg), self.bus.clone());
+        self.tasks.spawn(&self.bus, "deckard-bars", async move {
+            let body = (id.as_str(), hidden);
+            let tell = call(
+                &bus,
+                NAVIGATION,
+                "SetAppWindowFullscreen",
+                &body,
+                FOLLOW_TIMEOUT,
+            );
+            if let Err(error) = tell.await {
+                eprintln!("deckard-bridge: SetAppWindowFullscreen({id}) failed: {error}");
             }
         });
     }

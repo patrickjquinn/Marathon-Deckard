@@ -467,6 +467,7 @@ transfers older than 30 days at start.
 | `pick` | `id`, `mode`, `mime`, `multiple`, `name`, `kind` | A file or camera request. `id` is 16 lowercase hex digits, chosen by DeckardSystem. `mode` `open` (ACTION_OPEN_DOCUMENT, ACTION_GET_CONTENT; `mime` the accepted types, `multiple`), `save` (ACTION_CREATE_DOCUMENT; `name` the suggested file name) or `capture` (ACTION_IMAGE_CAPTURE, ACTION_VIDEO_CAPTURE; `kind` `image` or `video`). |
 | `pick_done` | `id` | The app closed a file it wrote for a `save`; copy it to where the person chose. Sent on every close. |
 | `pick_cancel` | `id` | The app or the person gave up; deckard-bridge forgets the request. |
+| `bars` | `pkg`, `hidden` | The window in front asked Android for no status and navigation bar (`hidden`), or has them back (`StatusBarManagerService`'s `onSystemBarAttributesChanged`, which `ToastBar` hears as the stand-in `IStatusBar`). deckard-bridge calls the shell's `Navigation1.SetAppWindowFullscreen(appId, hidden)`, and Marathon's bars step aside while that app is in front. The app's window keeps its size. |
 | `reclaimed` | `id`, `ok`, `killed` (`[{pid, process}]`) or `error` | The answer to a `reclaim`. |
 | `install_result` | `id`, `ok`, `pkg`, `message` | The answer to an `uninstall`, as DeckardBridge's. |
 
