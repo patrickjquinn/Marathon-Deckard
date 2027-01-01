@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Fri, 1 Jan 2027 22:58:07 +0000
+Subject: [PATCH] hwcomposer: Keep a buffer from Android while the host still
+ shows it
+
+set() gave SurfaceFlinger no release fence, so Android drew its next frame
+into a buffer the moment a newer one was committed, though the compositor
+picks that one up only at its next frame. What was on screen then showed a
+frame from the future, and scrolling stepped forward and back.
+
+The container has no software fences to hand out. Wait for the host's
+wl_buffer.release before set() returns, 10 ms at most, and not at all
+while the host draws nothing of ours.
+---
+ hwcomposer/gralloc_handler.cpp |  2 +-
+ hwcomposer/hwcomposer.cpp      |  5 ++++-
+ hwcomposer/wayland-hwc.cpp     | 41 ++++++++++++++++++++++++++++++++++
+ hwcomposer/wayland-hwc.h       |  7 ++++++
+ 4 files changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/hwcomposer/gralloc_handler.cpp b/hwcomposer/gralloc_handler.cpp
+index 9a789cc..3f1ac56 100644
+--- a/hwcomposer/gralloc_handler.cpp
++++ b/hwcomposer/gralloc_handler.cpp
+@@ -76,7 +76,7 @@ namespace {
+     }
+ 
+     const wl_buffer_listener buffer_listener {
+-        [](void *, struct wl_buffer *) {}
++        [](void *, struct wl_buffer *wl_buffer) { drop_buffer(wl_buffer); }
+     };
+ }
+ std::unique_ptr<buffer> create_shm_wl_buffer(wl_conn *conn, const buffer_metadata& metadata, buffer_handle_t handle) {
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 52d1607..04c98f9 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -996,7 +996,7 @@ static int hwc_set(struct hwc_composer_device_1* dev,size_t numDisplays,
+     auto& mode = pdev->selected_mode;
+     mode->setup_set(pdev, contents);
+ 
+-    std::scoped_lock lock(pdev->display->windowsMutex);
++    std::unique_lock lock(pdev->display->windowsMutex);
+     mode->cleanup_stale_windows(pdev, contents);
+ 
+     reset_per_commit_state_window(pdev);
+@@ -1026,6 +1026,9 @@ static int hwc_set(struct hwc_composer_device_1* dev,size_t numDisplays,
+             wl_display_flush(window->conn->display);
+     }
+     wl_display_flush(pdev->display->ctl->display);
++    lock.unlock();
++    wait_for_replaced_buffers();
++    lock.lock();
+ 
+     sw_sync_timeline_inc(pdev->timeline_fd, 1);
+     contents->retireFenceFd = sw_sync_fence_create(pdev->timeline_fd, "hwc_contents_release", ++pdev->next_sync_point);
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 95e4f1f..6b03418 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -91,7 +91,41 @@ using ::android::hardware::hidl_string;
+ 
+ struct buffer;
+ 
++namespace {
++std::mutex held_mutex;
++std::condition_variable held_cond;
++std::set<struct wl_buffer *> held;
++std::vector<struct wl_buffer *> replaced;
++/* A card that is not drawn releases nothing: stop waiting until one does. */
++bool releases_arrive = true;
++}
++
++void hold_buffer(struct wl_buffer *wl_buffer) {
++    std::scoped_lock lock(held_mutex);
++    held.insert(wl_buffer);
++}
++
++void drop_buffer(struct wl_buffer *wl_buffer) {
++    std::scoped_lock lock(held_mutex);
++    releases_arrive = true;
++    if (held.erase(wl_buffer))
++        held_cond.notify_all();
++}
++
++void wait_for_replaced_buffers() {
++    std::unique_lock lock(held_mutex);
++    std::vector<struct wl_buffer *> waiting;
++    waiting.swap(replaced);
++    if (waiting.empty() || !releases_arrive)
++        return;
++    releases_arrive = held_cond.wait_for(lock, std::chrono::milliseconds(10), [&] {
++        return std::none_of(waiting.begin(), waiting.end(), [](auto *b) { return held.count(b) != 0; });
++    });
++}
++
+ buffer::~buffer() {
++    if (wl_buffer)
++        drop_buffer(wl_buffer);
+     if (yuv_image || rgb_image)
+         egl_release_yuv(this);
+     if (wl_buffer) {
+@@ -945,6 +979,13 @@ BufferTransform hwc_transform_to_buffer_transform(uint32_t hwc_transform) {
+ }
+ 
+ void surface_context::attach_buffer(std::shared_ptr<buffer> buf) {
++    // A video's copy comes back only after the decoder's whole pool.
++    if (attached_buffer && attached_buffer != buf && !attached_buffer->converted) {
++        std::scoped_lock lock(held_mutex);
++        replaced.push_back(attached_buffer->wl_buffer);
++    }
++    if (buf)
++        hold_buffer(buf->wl_buffer);
+     attached_buffer = std::move(buf);
+     wl_surface_attach(surface, attached_buffer ? attached_buffer->wl_buffer : nullptr, 0, 0);
+ }
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index 0261f07..549d442 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -184,6 +184,13 @@ enum class BufferTransform : int32_t {
+ 
+ BufferTransform hwc_transform_to_buffer_transform(uint32_t hwc_transform);
+ 
++/* Buffers the compositor was given and has not released yet. */
++void hold_buffer(struct wl_buffer *wl_buffer);
++void drop_buffer(struct wl_buffer *wl_buffer);
++/* Waits until the compositor let go of the buffers this commit replaced:
++ * Android draws into them as soon as the commit returns. */
++void wait_for_replaced_buffers();
++
+ struct surface_context {
+     struct wl_surface *surface;
+     struct wp_viewport *viewport;
+-- 
+2.55.0
+
