@@ -484,6 +484,7 @@ transfers older than 30 days at start.
 | `pick_done` | `id` | The app closed a file it wrote for a `save`; copy it to where the person chose. Sent on every close. |
 | `pick_cancel` | `id` | The app or the person gave up; deckard-bridge forgets the request. |
 | `bars` | `pkg`, `hidden` | The window in front asked Android for no status and navigation bar (`hidden`), or has them back (`StatusBarManagerService`'s `onSystemBarAttributesChanged`, which `ToastBar` hears as the stand-in `IStatusBar`). deckard-bridge calls the shell's `Navigation1.SetAppWindowFullscreen(appId, hidden)`, and Marathon's bars step aside while that app is in front. The app's window keeps its size. |
+| `over` | `pkg`, `under` | `pkg`'s task in front is see-through and `under`'s shows below it (an install prompt over the store that asked); both empty once no task is. deckard-bridge calls the shell's `Navigation1.SetAppWindowOver(appId, underId)`, which draws that app's window, dimmed, behind the one in front. |
 | `reclaimed` | `id`, `ok`, `killed` (`[{pid, process}]`) or `error` | The answer to a `reclaim`. |
 | `install_result` | `id`, `ok`, `pkg`, `message` | The answer to an `uninstall`, as DeckardBridge's. |
 
