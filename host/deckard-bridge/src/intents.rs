@@ -1055,13 +1055,14 @@ impl Intents {
         let path = self.request_path(id)?;
         let request = Proxy::new(&self.bus, PORTAL, path, REQUEST).await?;
         let mut responses = request.receive_signal("Response").await?;
-        let (method, title) = match ask {
-            Ask::Save => ("SaveFile", "Save"),
-            _ => ("OpenFile", "Open"),
+        let method = match ask {
+            Ask::Save => "SaveFile",
+            _ => "OpenFile",
         };
         let chooser = "org.freedesktop.portal.FileChooser";
         let chooser = (PORTAL, "/org/freedesktop/portal/desktop", chooser);
-        let body = ("", title, options);
+        // No title: the chooser says what is asked for.
+        let body = ("", "", options);
         call(&self.bus, chooser, method, &body, CALL_TIMEOUT).await?;
         let Some(response) = responses.next().await else {
             return Ok(Vec::new());

@@ -62,7 +62,7 @@ public final class Pick extends Activity {
                 m.put("name", title != null ? title : "Untitled");
             } else {
                 mMode = "open";
-                m.put("multiple", in.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false));
+                m.put("multiple", multiple(in));
             }
             m.put("mode", mMode);
             JSONArray mime = new JSONArray();
@@ -72,11 +72,23 @@ public final class Pick extends Activity {
             if (extra != null)
                 for (String t : extra)
                     mime.put(t);
+            if (mime.length() == 0 && photos(in))
+                mime.put("image/*").put("video/*");
             m.put("mime", mime);
             HostLink.get().request(mId, m, this::onReply);
         } catch (JSONException e) {
             finishWith(RESULT_CANCELED, null);
         }
+    }
+
+    /** Android's photo picker (PICK_IMAGES), pictures and videos by default. */
+    private static boolean photos(Intent in) {
+        return MediaStore.ACTION_PICK_IMAGES.equals(in.getAction());
+    }
+
+    private static boolean multiple(Intent in) {
+        return in.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+                || in.getIntExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 1) > 1;
     }
 
     @Override
@@ -144,11 +156,16 @@ public final class Pick extends Activity {
     }
 
     private void answerOpen(List<String> names) {
-        boolean document = Intent.ACTION_OPEN_DOCUMENT.equals(getIntent().getAction());
+        Intent in = getIntent();
+        // The app counts on getting no more than it asked for.
+        int max = in.getIntExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, names.size());
+        if (photos(in) && max > 0 && max < names.size())
+            names = names.subList(0, max);
+        boolean document = Intent.ACTION_OPEN_DOCUMENT.equals(in.getAction()) || photos(in);
         Intent result = new Intent();
         Uri first = Files.uri(mId, names.get(0));
         result.setData(first);
-        if (names.size() > 1 || getIntent().getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)) {
+        if (names.size() > 1 || multiple(in)) {
             ClipData clip = ClipData.newRawUri(null, first);
             for (int i = 1; i < names.size(); i++)
                 clip.addItem(new ClipData.Item(Files.uri(mId, names.get(i))));

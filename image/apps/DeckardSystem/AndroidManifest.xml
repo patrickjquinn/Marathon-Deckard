@@ -153,6 +153,17 @@
                 <data android:mimeType="image/*" />
                 <data android:mimeType="video/*" />
             </intent-filter>
+            <!-- Above Android's own photo picker (priority 100). -->
+            <intent-filter android:priority="200">
+                <action android:name="android.provider.action.PICK_IMAGES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter android:priority="200">
+                <action android:name="android.provider.action.PICK_IMAGES" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
             <intent-filter android:priority="200">
                 <action android:name="android.media.action.IMAGE_CAPTURE" />
                 <action android:name="android.media.action.VIDEO_CAPTURE" />
