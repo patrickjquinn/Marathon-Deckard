@@ -350,6 +350,22 @@ its NFC would never poll on Marathon's home or lock screen. Android reads tags
 only `on-unlocked`; card emulation follows each service's own screen and
 unlock requirements.
 
+## Vibrator
+
+Android's vibrator HAL (`image/deckard-vibrator`, `system`) asks the host to
+play on `/data/deckard/vibrator.sock`, a `SOCK_SEQPACKET` socket deckard-bridge
+binds (mode 0666, and only UID 1000 is served). One message a datagram, at
+most 256 bytes (`host/deckard-core/src/vibration.rs`); there are no replies:
+
+| Message | Meaning |
+|---|---|
+| `play MS:STRENGTH …` | Up to 16 steps, one after another, in place of what is playing: `MS` 1 to 60000, `STRENGTH` 0 (a pause) to 255. |
+| `stop` | Stop. |
+
+deckard-bridge hands the steps to `org.marathonos.Shell.Haptic1.Play`
+(`a(qy)`), which plays them while Marathon's Vibration setting is on. When the
+HAL goes in the middle of a vibration, deckard-bridge stops it.
+
 ## Ambience palette
 
 Not a socket message. deckard-bridge writes `/data/deckard/palette`
@@ -467,6 +483,7 @@ transfers older than 30 days at start.
 | `pick` | `id`, `mode`, `mime`, `multiple`, `name`, `kind` | A file or camera request. `id` is 16 lowercase hex digits, chosen by DeckardSystem. `mode` `open` (ACTION_OPEN_DOCUMENT, ACTION_GET_CONTENT; `mime` the accepted types, `multiple`), `save` (ACTION_CREATE_DOCUMENT; `name` the suggested file name) or `capture` (ACTION_IMAGE_CAPTURE, ACTION_VIDEO_CAPTURE; `kind` `image` or `video`). |
 | `pick_done` | `id` | The app closed a file it wrote for a `save`; copy it to where the person chose. Sent on every close. |
 | `pick_cancel` | `id` | The app or the person gave up; deckard-bridge forgets the request. |
+| `bars` | `pkg`, `hidden` | The window in front asked Android for no status and navigation bar (`hidden`), or has them back (`StatusBarManagerService`'s `onSystemBarAttributesChanged`, which `ToastBar` hears as the stand-in `IStatusBar`). deckard-bridge calls the shell's `Navigation1.SetAppWindowFullscreen(appId, hidden)`, and Marathon's bars step aside while that app is in front. The app's window keeps its size. |
 | `reclaimed` | `id`, `ok`, `killed` (`[{pid, process}]`) or `error` | The answer to a `reclaim`. |
 | `install_result` | `id`, `ok`, `pkg`, `message` | The answer to an `uninstall`, as DeckardBridge's. |
 

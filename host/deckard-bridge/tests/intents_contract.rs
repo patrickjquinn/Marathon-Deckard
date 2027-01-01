@@ -261,6 +261,42 @@ fn an_app_the_shell_will_not_show_is_told_unshown() {
     }
 }
 
+struct Bars(std::sync::mpsc::Sender<(String, bool)>);
+
+#[interface(name = "org.marathonos.Shell.Navigation1")]
+impl Bars {
+    fn set_app_window_fullscreen(&self, app_id: String, fullscreen: bool) {
+        self.0.send((app_id, fullscreen)).unwrap();
+    }
+}
+
+#[test]
+fn the_shell_hears_when_an_app_wants_no_bars() {
+    let Some(_bus) = private_bus() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let (tell, heard) = std::sync::mpsc::channel();
+    let shell = serve(
+        "org.marathonos.Shell",
+        "/org/marathonos/Shell/Navigation",
+        Bars(tell),
+    );
+    let (_bus, intents, _sent) = start(&dir.path().join("xfer"), dir.path());
+    for hidden in [true, false] {
+        send(
+            &intents,
+            json!({"t":"bars","pkg":"../evil","hidden":hidden}),
+        );
+        send(
+            &intents,
+            json!({"t":"bars","pkg":"com.example.video","hidden":hidden}),
+        );
+        let (app, fullscreen) = heard.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(app.ends_with(".com.example.video"), "{app}");
+        assert_eq!(fullscreen, hidden);
+    }
+    zbus::block_on(shell.release_name("org.marathonos.Shell")).unwrap();
+}
+
 /// Marathon Camera's Keel Actions: answers camera.capture when the test says.
 struct Camera(Sender<String>, Receiver<Option<String>>);
 

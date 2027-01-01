@@ -9,7 +9,7 @@ P=$T/out/target/product/deckard_arm64_only
 CLANG=$T/prebuilts/clang/host/linux-arm64/clang-r596125
 CXX=$CLANG/bin/clang++
 CC=$CLANG/bin/clang
-SRC=$T/hardware/deckard/hwcomposer
+SRC=${HWC_SRC:-$T/hardware/deckard/hwcomposer}
 OBJ=$W/hwc-obj
 mkdir -p "$OBJ" "$W/out/vendor/lib64/hw"
 CFLAGS="-nostdlibinc -Werror=implicit-function-declaration -D__BIONIC_DEPRECATED_PAGE_SIZE_MACRO -O2 -Wall -Wextra
@@ -61,6 +61,11 @@ compile() {
 	fi
 }
 if [ $# -gt 0 ]; then for f in "$@"; do compile "$f"; done; exit 0; fi
+# Every composer patch must be in the tree: the 29 December build lacked 0020.
+applied=$(git -C "$SRC" log -p | git patch-id --stable | cut -d' ' -f1)
+for p in "$(dirname "$0")"/../../patches/hardware_deckard/*-hwcomposer-*.patch; do
+	case $applied in *"$(git patch-id --stable < "$p" | cut -d' ' -f1)"*) ;; *) echo "not in $SRC: ${p##*/}" >&2; exit 1 ;; esac
+done
 for f in $SRC/*.cpp $SRC/modes/*.cpp $I/hardware/deckard/hwcomposer/wayland_android_client_protocol_sources/gen/wayland-android-client-protocol.c; do echo "$f"; done | xargs -P 2 -I{} "$0" "$T" "$W" {}
 V=$P/vendor/lib64; S=$P/system/lib64
 OUT=$W/out/vendor/lib64/hw/hwcomposer.deckard.so

@@ -25,12 +25,14 @@ use deckard_bridge::runtime::{self, Runtime};
 use deckard_bridge::sharing::Sharing;
 use deckard_bridge::shell_sync;
 use deckard_bridge::storage::SharedStorage;
+use deckard_bridge::vibrator;
 use deckard_bridge::watchdog::BootWatchdog;
 use deckard_core::ids::PackageName;
 use deckard_core::json;
 use deckard_core::runtime_state::UnitCall;
 use deckard_core::transport::{BridgeListener, BridgeSession};
 use deckard_core::validate;
+use deckard_core::vibration;
 use deckard_host_tools::{bus, names, shared_folders};
 use deckard_mpris::MprisAdapter;
 use deckard_packages::{BridgeRoute, BridgeSend};
@@ -399,6 +401,10 @@ fn main() -> Result<(), Error> {
     let ime_bus = bus.clone();
     thread::spawn(move || ime::serve(&ime_events, &ime_handle, &ime_bus));
     deckard_bridge::spawn("IME socket failed", move || ime_channel.run());
+    let (vibrator_socket, motor) = (data.join(vibration::SOCKET), vibrator::motor(bus.clone()));
+    deckard_bridge::spawn("vibrator socket failed", move || {
+        vibrator::serve(&vibrator_socket, vibrator::SYSTEM, &*motor)
+    });
     let evidence = Path::new("/usr/libexec/deckard-boot-evidence");
     let evidence = evidence
         .exists()

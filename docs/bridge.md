@@ -121,8 +121,9 @@ a chime through a Bluetooth speaker while Marathon was silent. Now:
   ringer mode SILENT. The first version set DND before the volumes, and
   zeroing the ring stream turned DND off 16 ms later
   (`set_zen_mode: off,ringerModeInternal`); the order is fixed (eb5a512).
-- Touch sounds and haptics are off (`sound_effects_enabled`,
-  `haptic_feedback_enabled`).
+- Touch sounds are off (`sound_effects_enabled`). Apps' haptics and other
+  vibrations play on Marathon's motor, except a notification's: the Hub
+  buzzes for those (docs/vibrator.md).
 - PipeWire: Waydroid's audio HAL opens ALSA's `pulse` device with no
   `media.role`, so its stream goes to the default sink, which on Marathon is
   `input.loopback.sink.role.multimedia`. No `PULSE_PROP` override is needed.

@@ -14,6 +14,7 @@ members = [
     "host/deckard-runtime",
     "host/deckard-sensors",
     "image/deckard-image-tools",
+    "image/deckard-vibrator",
 ]
 
 [workspace.package]
