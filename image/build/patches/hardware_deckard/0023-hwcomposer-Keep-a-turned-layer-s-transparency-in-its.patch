@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Fri, 1 Jan 2027 15:00:06 +0000
+Subject: [PATCH] hwcomposer: Keep a turned layer's transparency in its copy
+
+The copy of a layer shown with a transform was drawn with its alpha forced
+to one, as a video frame's is. A window with a hole for the video behind it
+came out solid black once turned: a video played sideways showed nothing
+but its controls.
+
+Copy the alpha too. A YUV frame has none and samples as opaque.
+---
+ hwcomposer/egl-tools.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/hwcomposer/egl-tools.cpp b/hwcomposer/egl-tools.cpp
+index e47cb56..7d4e696 100644
+--- a/hwcomposer/egl-tools.cpp
++++ b/hwcomposer/egl-tools.cpp
+@@ -139,7 +139,7 @@ GLuint yuv_program() {
+             "precision mediump float;\n"
+             "uniform samplerExternalOES tex;\n"
+             "varying vec2 uv;\n"
+-            "void main() { gl_FragColor = vec4(texture2D(tex, uv).rgb, 1.0); }\n";
++            "void main() { gl_FragColor = texture2D(tex, uv); }\n";
+     GLuint shaders[2] = { glCreateShader(GL_VERTEX_SHADER), glCreateShader(GL_FRAGMENT_SHADER) };
+     glShaderSource(shaders[0], 1, &vs, nullptr);
+     glShaderSource(shaders[1], 1, &fs, nullptr);
+-- 
+2.55.0
+
