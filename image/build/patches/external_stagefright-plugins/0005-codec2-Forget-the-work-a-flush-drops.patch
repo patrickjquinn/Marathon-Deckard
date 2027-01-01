@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Fri, 1 Jan 2027 18:20:00 +0000
+Subject: [PATCH] codec2: Forget the work a flush drops
+
+With a decoder that holds more than one packet, frames still pending at a
+flush stayed in the pending queue, and their timestamps could match
+frames decoded after it.
+---
+ codec2/C2FFMPEGVideoDecodeComponent.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/codec2/C2FFMPEGVideoDecodeComponent.cpp b/codec2/C2FFMPEGVideoDecodeComponent.cpp
+index 54aeeaf..aee38f2 100644
+--- a/codec2/C2FFMPEGVideoDecodeComponent.cpp
++++ b/codec2/C2FFMPEGVideoDecodeComponent.cpp
+@@ -1167,6 +1167,7 @@ c2_status_t C2FFMPEGVideoDecodeComponent::onFlush_sm() {
+         avcodec_flush_buffers(mCtx);
+         mEOSSignalled = false;
+     }
++    mPendingWorkQueue.clear();
+     return C2_OK;
+ }
+ 
+-- 
+2.52.0
+

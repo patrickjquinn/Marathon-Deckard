@@ -31,5 +31,16 @@
             <Limit name="performance-point-1920x1080" value="60" />
             <Limit name="performance-point-2560x1440" value="60" />
         </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.vp9.decoder" type="video/x-vnd.on2.vp9" update="true">
+            <Limit name="size" min="64x64" max="2560x1440" />
+            <Limit name="block-count" range="16-14400" />
+            <Limit name="blocks-per-second" range="16-864000" />
+            <Limit name="bitrate" range="1-60000000" />
+            <Limit name="concurrent-instances" max="15" />
+            <Limit name="performance-point-3840x2160" value="0" />
+            <Limit name="performance-point-1280x720" value="120" />
+            <Limit name="performance-point-1920x1080" value="60" />
+            <Limit name="performance-point-2560x1440" value="60" />
+        </MediaCodec>
     </Decoders>
 </Included>
