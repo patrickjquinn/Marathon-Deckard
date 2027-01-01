@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Log;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -159,8 +160,11 @@ public final class Pick extends Activity {
         Intent in = getIntent();
         // The app counts on getting no more than it asked for.
         int max = in.getIntExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, names.size());
-        if (photos(in) && max > 0 && max < names.size())
+        if (photos(in) && max > 0 && max < names.size()) {
             names = names.subList(0, max);
+            Toast.makeText(this, max == 1 ? "Only the first was added" : "Only the first " + max + " were added",
+                    Toast.LENGTH_LONG).show();
+        }
         boolean document = Intent.ACTION_OPEN_DOCUMENT.equals(in.getAction()) || photos(in);
         Intent result = new Intent();
         Uri first = Files.uri(mId, names.get(0));
