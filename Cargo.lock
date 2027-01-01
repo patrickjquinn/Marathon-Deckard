@@ -513,6 +513,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckard-vibrator"
+version = "0.4.0"
+dependencies = [
+ "deckard-core",
+ "rsbinder",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

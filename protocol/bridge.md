@@ -350,6 +350,22 @@ its NFC would never poll on Marathon's home or lock screen. Android reads tags
 only `on-unlocked`; card emulation follows each service's own screen and
 unlock requirements.
 
+## Vibrator
+
+Android's vibrator HAL (`image/deckard-vibrator`, `system`) asks the host to
+play on `/data/deckard/vibrator.sock`, a `SOCK_SEQPACKET` socket deckard-bridge
+binds (mode 0666, and only UID 1000 is served). One message a datagram, at
+most 256 bytes (`host/deckard-core/src/vibration.rs`); there are no replies:
+
+| Message | Meaning |
+|---|---|
+| `play MS:STRENGTH …` | Up to 16 steps, one after another, in place of what is playing: `MS` 1 to 60000, `STRENGTH` 0 (a pause) to 255. |
+| `stop` | Stop. |
+
+deckard-bridge hands the steps to `org.marathonos.Shell.Haptic1.Play`
+(`a(qy)`), which plays them while Marathon's Vibration setting is on. When the
+HAL goes in the middle of a vibration, deckard-bridge stops it.
+
 ## Ambience palette
 
 Not a socket message. deckard-bridge writes `/data/deckard/palette`

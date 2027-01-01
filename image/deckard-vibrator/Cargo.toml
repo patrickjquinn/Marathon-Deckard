@@ -1,0 +1,18 @@
+[package]
+name = "deckard-vibrator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[dependencies]
+deckard-core = { path = "../../host/deckard-core" }
+rsbinder.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
