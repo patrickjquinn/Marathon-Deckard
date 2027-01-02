@@ -422,6 +422,8 @@ fn main() -> Result<(), Error> {
     deckard_bridge::report("unit watch failed", watch);
     let palette = shell_sync::sync_palette(&bus, &data.join("deckard/palette"));
     deckard_bridge::report("palette sync failed", palette);
+    let night = shell_sync::sync_night(&bus, &data.join("deckard/night"));
+    deckard_bridge::report("dark mode sync failed", night);
     let nfc = shell_sync::sync_nfc(&bus, &data.join("deckard/nfc"));
     deckard_bridge::report("NFC sync failed", nfc);
     let screen = shell_sync::sync_screen(&bus, &data.join("deckard/screen"));

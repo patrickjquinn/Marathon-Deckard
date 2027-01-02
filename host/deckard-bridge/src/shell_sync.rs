@@ -1,9 +1,9 @@
 //! Marathon state mirrored into Android's `/data/deckard`, where its
 //! deckard-watch service applies it: the ambience palette (empty when
-//! Settings switches Android's theming off), Android's display power,
-//! which Android's own Doze follows, the NFC switch, Marathon's screen
-//! and lock state for Android's NFC, and its interface size for Android's
-//! density.
+//! Settings switches Android's theming off), whether Android is dark, its
+//! display power, which Android's own Doze follows, the NFC switch,
+//! Marathon's screen and lock state for Android's NFC, and its interface
+//! size for Android's density.
 
 use std::collections::HashMap;
 use std::fs;
@@ -30,6 +30,7 @@ const POWER_INTERFACE: &str = "org.marathonos.Shell.Power1";
 const AMBIENCE_PATH: &str = "/org/marathonos/Shell/Ambience";
 const AMBIENCE_INTERFACE: &str = "org.marathonos.Shell.Ambience1";
 const HIGHLIGHT: &str = "/desktop/jolla/theme/color/highlight";
+const COLOR_SCHEME: &str = "/desktop/jolla/theme/color_scheme";
 pub(crate) const SETTINGS_PATH: &str = "/org/marathonos/Shell/Settings";
 pub(crate) const SETTINGS_INTERFACE: &str = "org.marathonos.Shell.Settings1";
 const ANDROID_THEMING: &str = "androidTheming";
@@ -260,6 +261,20 @@ fn setting(bus: &Connection, name: &str) -> Option<bool> {
     }
 }
 
+fn ambience(bus: &Connection) -> Option<State> {
+    let reply = bus.call_method(
+        Some(SHELL_BUS_NAME),
+        AMBIENCE_PATH,
+        Some(AMBIENCE_INTERFACE),
+        "GetAmbience",
+        &(),
+    );
+    zbus::block_on(reply)
+        .and_then(|reply| reply.body().deserialize::<State>())
+        .inspect_err(|error| eprintln!("deckard-bridge: cannot read the ambience: {error}"))
+        .ok()
+}
+
 fn refresh_palette(bus: &Connection, path: &Path) {
     match android_theming(bus) {
         Some(true) => {}
@@ -269,20 +284,8 @@ fn refresh_palette(bus: &Connection, path: &Path) {
         }
         None => return,
     }
-    let reply = bus.call_method(
-        Some(SHELL_BUS_NAME),
-        AMBIENCE_PATH,
-        Some(AMBIENCE_INTERFACE),
-        "GetAmbience",
-        &(),
-    );
-    let ambience = match zbus::block_on(reply).and_then(|reply| reply.body().deserialize::<State>())
-    {
-        Ok(ambience) => ambience,
-        Err(error) => {
-            eprintln!("deckard-bridge: cannot read the ambience: {error}");
-            return;
-        }
+    let Some(ambience) = ambience(bus) else {
+        return;
     };
     let Some(highlight) = ambience
         .get(HIGHLIGHT)
@@ -319,6 +322,39 @@ pub fn sync_palette(bus: &Connection, path: &Path) -> zbus::Result<()> {
     ];
     let (bus, path) = (bus.clone(), path.to_owned());
     crate::follow(&bus.clone(), rules, move || refresh_palette(&bus, &path))?;
+    Ok(())
+}
+
+/// Writes whether Android is dark, `yes` or `no`, to `path`: light only under
+/// a light ambience, as on e-ink. Again whenever the ambience or the Shell's
+/// bus owner changes.
+///
+/// # Errors
+/// Returns the D-Bus error that prevented the subscription.
+pub fn sync_night(bus: &Connection, path: &Path) -> zbus::Result<()> {
+    let changed = crate::signals(SHELL_BUS_NAME, AMBIENCE_PATH, AMBIENCE_INTERFACE)?;
+    let rules: Vec<(MatchRule<'static>, crate::Relevant)> = vec![
+        (changed.member("AmbienceChanged").build()?, |_| true),
+        (crate::owner_changes(SHELL_BUS_NAME)?, crate::gained_owner),
+    ];
+    let (bus, path) = (bus.clone(), path.to_owned());
+    crate::follow(&bus.clone(), rules, move || {
+        if let Some(ambience) = ambience(&bus) {
+            let scheme = ambience
+                .get(COLOR_SCHEME)
+                .and_then(|value| <&str>::try_from(value).ok());
+            let night = if scheme == Some("darkonlight") {
+                "no"
+            } else {
+                "yes"
+            };
+            write(
+                &path,
+                &format!("{night}\n"),
+                &format!("Android dark {night}"),
+            );
+        }
+    })?;
     Ok(())
 }
 

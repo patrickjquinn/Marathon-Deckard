@@ -6,6 +6,13 @@ palette)
 	export CLASSPATH=/system/framework/deckard-palette.jar
 	exec /system/bin/app_process /system/bin org.marathonos.deckard.palette.Main /data/deckard/palette
 	;;
+night)
+	# Dark unless Marathon's ambience is a light one.
+	case "$(cat /data/deckard/night 2>/dev/null)" in
+	no) exec /system/bin/cmd uimode night no ;;
+	*) exec /system/bin/cmd uimode night yes ;;
+	esac
+	;;
 display)
 	# Android's display power, like the power button; cmd input for
 	# Android 13, whose cmd power has no sleep or wakeup.
