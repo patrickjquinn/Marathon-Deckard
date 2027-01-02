@@ -1,0 +1,29 @@
+From fbfeb24e71ea4ad8697c1f204245091707e12455 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Sat, 2 Jan 2027 01:29:08 +0000
+Subject: [PATCH] hwcomposer: Keep a turned layer's copy too while the host
+ shows it
+
+The wait for the host's release skipped every converted buffer. Only a
+video's copy outlives its source for long enough; a turned window's copy
+was redrawn while it was still on screen.
+---
+ hwcomposer/wayland-hwc.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 6b03418..a96ea96 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -980,7 +980,7 @@ BufferTransform hwc_transform_to_buffer_transform(uint32_t hwc_transform) {
+ 
+ void surface_context::attach_buffer(std::shared_ptr<buffer> buf) {
+     // A video's copy comes back only after the decoder's whole pool.
+-    if (attached_buffer && attached_buffer != buf && !attached_buffer->converted) {
++    if (attached_buffer && attached_buffer != buf && !is_yuv_format(attached_buffer->metadata.format)) {
+         std::scoped_lock lock(held_mutex);
+         replaced.push_back(attached_buffer->wl_buffer);
+     }
+-- 
+2.55.0
+
