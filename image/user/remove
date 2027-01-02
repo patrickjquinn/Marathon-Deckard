@@ -38,6 +38,7 @@ system/bin/unwind_symbols
 system/xbin/overlay_remounter
 system/etc/init/atrace_userdebug.rc
 system/etc/init/bootstat-debug.rc
+system/etc/init/clean_scratch_files.rc
 system/etc/init/init-debug.rc
 system/etc/init/logtagd.rc
 system/etc/init/profcollectd.rc
