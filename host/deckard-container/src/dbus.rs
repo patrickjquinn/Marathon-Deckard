@@ -24,8 +24,10 @@ use zbus::names::BusName;
 use crate::drivers::{self, DriverNodes};
 use crate::hardware::{self, HardwareRequest};
 use crate::initializer_dbus::{self, InitializerService};
+use crate::labels;
 use crate::lan::Relay;
 use crate::lxc::{self, ContainerManager, State};
+use crate::selinux::Outcome;
 use crate::session_config::{self, Stage};
 use crate::{Result, config, properties};
 
@@ -328,9 +330,16 @@ impl Backend {
             &stage.data(),
         )?;
         // Fail-open: Android starts without the policy rather than not at all.
-        match crate::selinux::apply(self.selinux, &crate::selinux::Paths::production()) {
+        let policy = crate::selinux::apply(self.selinux, &crate::selinux::Paths::production());
+        match policy.and_then(|outcome| {
+            if matches!(outcome, Outcome::Loaded | Outcome::AlreadyLoaded) {
+                let contexts = Path::new("/usr/share/deckard/file_contexts");
+                labels::apply(contexts, &self.manager.mounts.work, &stage.data())?;
+            }
+            Ok(outcome)
+        }) {
             Ok(outcome) => eprintln!("deckard-containerd: SELinux: {outcome:?}"),
-            Err(error) => eprintln!("deckard-containerd: SELinux policy not loaded: {error}"),
+            Err(error) => eprintln!("deckard-containerd: SELinux: {error}"),
         }
         let started = properties::write(&self.manager.mounts.work, fields, uid)
             .and_then(|()| self.manager.start());

@@ -1,0 +1,358 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Sat, 2 Jan 2027 09:40:00 +0000
+Subject: [PATCH] init: Label and check while a policy is loaded
+
+Restores upstream's service contexts, socket and device labels and property
+checks. Without a policy init loads no label table, so the same code labels
+nothing.
+---
+diff --git a/init/builtins.cpp b/init/builtins.cpp
+--- a/init/builtins.cpp
++++ b/init/builtins.cpp
+@@ -778,23 +778,19 @@
+ }
+ 
+ static int MakeSymlink(const std::string& target, const std::string& linkpath) {
+-#if 0 // Disabled in Deckard
+     std::string secontext;
+     // Passing 0 for mode should work.
+     if (SelabelLookupFileContext(linkpath, 0, &secontext) && !secontext.empty()) {
+         setfscreatecon(secontext.c_str());
+     }
+-#endif
+ 
+     int rc = symlink(target.c_str(), linkpath.c_str());
+ 
+-#if 0 // Disabled in Deckard
+     if (!secontext.empty()) {
+         int save_errno = errno;
+         setfscreatecon(nullptr);
+         errno = save_errno;
+     }
+-#endif
+ 
+     return rc;
+ }
+diff --git a/init/devices.cpp b/init/devices.cpp
+--- a/init/devices.cpp
++++ b/init/devices.cpp
+@@ -405,7 +405,6 @@
+     auto [mode, uid, gid] = GetDevicePermissions(path, links);
+     mode |= (block ? S_IFBLK : S_IFCHR);
+ 
+-#if 0 // Disabled in Deckard
+     std::string secontext;
+     if (!SelabelLookupFileContextBestMatch(path, links, mode, &secontext)) {
+         PLOG(ERROR) << "Device '" << path << "' not created; cannot find SELinux label";
+@@ -414,12 +413,12 @@
+     if (!secontext.empty()) {
+         setfscreatecon(secontext.c_str());
+     }
+-#endif
+ 
+     gid_t new_group = -1;
+     // Deckard: the container may make only the nodes its device cgroup
+     // allows; a host device it may not have has nothing to chown.
+     bool made = true;
++    bool existed = false;
+ 
+     dev_t dev = makedev(major, minor);
+     /* Temporarily change egid to avoid race condition setting the gid of the
+@@ -431,10 +430,12 @@
+         PLOG(ERROR) << "setegid(" << gid << ") for " << path << " device failed";
+         goto out;
+     }
+-#if 0 // Disabled in Deckard
+     /* If the node already exists update its SELinux label and the file mode to handle cases when
+      * it was created with the wrong context and file mode during coldboot procedure. */
+-    if (mknod(path.c_str(), mode, dev) && (errno == EEXIST) && !secontext.empty()) {
++    made = mknod(path.c_str(), mode, dev) == 0;
++    existed = !made && errno == EEXIST;
++    made = made || existed;
++    if (existed && !secontext.empty()) {
+         char* fcon = nullptr;
+         int rc = lgetfilecon(path.c_str(), &fcon);
+         if (rc < 0) {
+@@ -464,9 +465,6 @@
+             PLOG(ERROR) << "Cannot stat " << path;
+         }
+     }
+-#else
+-    made = mknod(path.c_str(), mode, dev) == 0 || errno == EEXIST;
+-#endif
+ 
+ out:
+     if (made && chown(path.c_str(), uid, new_group) < 0) {
+@@ -476,11 +474,9 @@
+         PLOG(FATAL) << "setegid(AID_ROOT) failed";
+     }
+ 
+-#if 0 // Disabled in Deckard
+     if (!secontext.empty()) {
+         setfscreatecon(nullptr);
+     }
+-#endif
+ }
+ 
+ // replaces any unacceptable characters with '_', the
+@@ -614,24 +610,20 @@
+                 PLOG(ERROR) << "Failed to create directory " << Dirname(link);
+             }
+ 
+-#if 0 // Disabled in Deckard
+             // Create symlink and make sure it's correctly labeled
+             std::string secontext;
+             // Passing 0 for mode should work.
+             if (SelabelLookupFileContext(link, 0, &secontext) && !secontext.empty()) {
+                 setfscreatecon(secontext.c_str());
+             }
+-#endif
+ 
+             int rc = symlink(target.c_str(), link.c_str());
+ 
+-#if 0 // Disabled in Deckard
+             if (!secontext.empty()) {
+                 int save_errno = errno;
+                 setfscreatecon(nullptr);
+                 errno = save_errno;
+             }
+-#endif
+ 
+             if (rc < 0) {
+                 if (errno != EEXIST) {
+diff --git a/init/property_service.cpp b/init/property_service.cpp
+--- a/init/property_service.cpp
++++ b/init/property_service.cpp
+@@ -145,7 +145,8 @@
+ }
+ 
+ bool CanReadProperty(const std::string& source_context, const std::string& name) {
+-#if 0 // Disabled in Deckard
++    if (is_selinux_enabled() <= 0) return true;
++
+     const char* target_context = nullptr;
+     property_info_area->GetPropertyInfo(name.c_str(), &target_context, nullptr);
+ 
+@@ -158,15 +159,13 @@
+ 
+     auto lock = std::lock_guard{selinux_check_access_lock};
+     return selinux_check_access(source_context.c_str(), target_context, "file", "read",
+-                                &audit_data) == 0
+-#else
+-    return true;
+-#endif
++                                &audit_data) == 0;
+ }
+ 
+ static bool CheckMacPerms(const std::string& name, const char* target_context,
+                           const char* source_context, const ucred& cr) {
+-#if 0 // Disabled in Deckard
++    if (is_selinux_enabled() <= 0) return true;
++
+     if (!target_context || !source_context) {
+         return false;
+     }
+@@ -179,9 +178,6 @@
+     auto lock = std::lock_guard{selinux_check_access_lock};
+     return selinux_check_access(source_context, target_context, "property_service", "set",
+                                 &audit_data) == 0;
+-#else
+-    return true;
+-#endif
+ }
+ 
+ void NotifyPropertyChange(const std::string& name, const std::string& value) {
+@@ -643,14 +639,10 @@
+         prop_value[PROP_VALUE_MAX-1] = 0;
+ 
+         std::string source_context;
+-#if 0 // Disabled in Deckard
+-        if (!socket.GetSourceContext(&source_context)) {
++        if (is_selinux_enabled() > 0 && !socket.GetSourceContext(&source_context)) {
+             PLOG(ERROR) << "Unable to set property '" << prop_name << "': getpeercon() failed";
+             return;
+         }
+-#else
+-        source_context = "";
+-#endif
+ 
+         const auto& cr = socket.cred();
+         std::string error;
+@@ -674,15 +666,11 @@
+         }
+ 
+         std::string source_context;
+-#if 0 // Disabled in Deckard
+-        if (!socket.GetSourceContext(&source_context)) {
++        if (is_selinux_enabled() > 0 && !socket.GetSourceContext(&source_context)) {
+             PLOG(ERROR) << "Unable to set property '" << name << "': getpeercon() failed";
+             socket.SendUint32(PROP_ERROR_PERMISSION_DENIED);
+             return;
+         }
+-#else
+-        source_context = "";
+-#endif
+ 
+         // HandlePropertySet takes ownership of the socket if the set is handled asynchronously.
+         const auto& cr = socket.cred();
+diff --git a/init/selabel.cpp b/init/selabel.cpp
+--- a/init/selabel.cpp
++++ b/init/selabel.cpp
+@@ -17,6 +17,7 @@
+ #include "selabel.h"
+ 
+ #include <selinux/android.h>
++#include <selinux/selinux.h>
+ 
+ namespace android {
+ namespace init {
+@@ -31,6 +32,8 @@
+ // will create and store its own copy, but selinux_android_set_sehandle() can be used to provide
+ // one, thus eliminating an extra call to selinux_android_file_context_handle().
+ void SelabelInitialize() {
++    // Deckard: no handle, and so no labels, while the kernel runs no policy.
++    if (is_selinux_enabled() <= 0) return;
+     sehandle = selinux_android_file_context_handle();
+     selinux_android_set_sehandle(sehandle);
+ }
+diff --git a/init/service.cpp b/init/service.cpp
+--- a/init/service.cpp
++++ b/init/service.cpp
+@@ -243,13 +243,11 @@
+         LOG(FATAL) << "cannot set attribute for " << name_ << ": " << result.error();
+     }
+ 
+-#if 0 // Disabled in Deckard
+-    if (!seclabel_.empty()) {
++    if (!seclabel_.empty() && is_selinux_enabled() > 0) {
+         if (setexeccon(seclabel_.c_str()) < 0) {
+             PLOG(FATAL) << "cannot setexeccon('" << seclabel_ << "') for " << name_;
+         }
+     }
+-#endif
+ 
+     if (capabilities_) {
+         if (!SetCapsForExec(*capabilities_)) {
+@@ -655,8 +653,9 @@
+     }
+ 
+     std::string scon;
+-#if 0 // Disabled in Deckard
+-    if (!seclabel_.empty()) {
++    if (is_selinux_enabled() <= 0) {
++        scon = "";
++    } else if (!seclabel_.empty()) {
+         scon = seclabel_;
+     } else {
+         auto result = ComputeContextFromExecutable(args_[0]);
+@@ -665,9 +664,6 @@
+         }
+         scon = *result;
+     }
+-#else
+-    scon = "";
+-#endif
+ 
+     if (!mount_namespace_.has_value()) {
+         // remember from which mount namespace the service should start
+diff --git a/init/util.cpp b/init/util.cpp
+--- a/init/util.cpp
++++ b/init/util.cpp
+@@ -99,22 +99,18 @@
+  */
+ Result<int> CreateSocket(const std::string& name, int type, bool passcred, bool should_listen,
+                          mode_t perm, uid_t uid, gid_t gid, const std::string& socketcon) {
+-#if 0 // Disabled in Deckard
+     if (!socketcon.empty()) {
+         if (setsockcreatecon(socketcon.c_str()) == -1) {
+             return ErrnoError() << "setsockcreatecon(\"" << socketcon << "\") failed";
+         }
+     }
+-#endif
+ 
+     android::base::unique_fd fd(socket(PF_UNIX, type, 0));
+     if (fd < 0) {
+         return ErrnoError() << "Failed to open socket '" << name << "'";
+     }
+ 
+-#if 0 // Disabled in Deckard
+     if (!socketcon.empty()) setsockcreatecon(nullptr);
+-#endif
+ 
+     struct sockaddr_un addr;
+     memset(&addr, 0 , sizeof(addr));
+@@ -125,12 +121,10 @@
+         return ErrnoError() << "Failed to unlink old socket '" << name << "'";
+     }
+ 
+-#if 0 // Disabled in Deckard
+     std::string secontext;
+     if (SelabelLookupFileContext(addr.sun_path, S_IFSOCK, &secontext) && !secontext.empty()) {
+         setfscreatecon(secontext.c_str());
+     }
+-#endif
+ 
+     if (passcred) {
+         int on = 1;
+@@ -142,11 +136,9 @@
+     int ret = bind(fd.get(), (struct sockaddr*)&addr, sizeof(addr));
+     int savederrno = errno;
+ 
+-#if 0 // Disabled in Deckard
+     if (!secontext.empty()) {
+         setfscreatecon(nullptr);
+     }
+-#endif
+ 
+     auto guard = android::base::make_scope_guard([&addr] { unlink(addr.sun_path); });
+ 
+@@ -199,22 +191,18 @@
+ }
+ 
+ static int OpenFile(const std::string& path, int flags, mode_t mode) {
+-#if 0 // Disabled in Deckard
+     std::string secontext;
+     if (SelabelLookupFileContext(path, mode, &secontext) && !secontext.empty()) {
+         setfscreatecon(secontext.c_str());
+     }
+-#endif
+ 
+     int rc = open(path.c_str(), flags, mode);
+ 
+-#if 0 // Disabled in Deckard
+     if (!secontext.empty()) {
+         int save_errno = errno;
+         setfscreatecon(nullptr);
+         errno = save_errno;
+     }
+-#endif
+ 
+     return rc;
+ }
+@@ -261,22 +249,18 @@
+ }
+ 
+ bool make_dir(const std::string& path, mode_t mode) {
+-#if 0 // Disabled in Deckard
+     std::string secontext;
+     if (SelabelLookupFileContext(path, mode, &secontext) && !secontext.empty()) {
+         setfscreatecon(secontext.c_str());
+     }
+-#endif
+ 
+     int rc = mkdir(path.c_str(), mode);
+ 
+-#if 0 // Disabled in Deckard
+     if (!secontext.empty()) {
+         int save_errno = errno;
+         setfscreatecon(nullptr);
+         errno = save_errno;
+     }
+-#endif
+ 
+     return rc == 0;
+ }
+-- 
+2.55.0
+

@@ -9,21 +9,21 @@ on init
 
 on property:sys.boot_completed=1
     # Marathon owns app/window transitions; Android presents the app directly.
-    exec_background - root root -- /system/bin/settings put global window_animation_scale 0
-    exec_background - root root -- /system/bin/settings put global transition_animation_scale 0
-    exec_background - root root -- /system/bin/settings put global policy_control immersive.full=*
-    exec_background - root root -- /system/bin/settings put secure screensaver_enabled 0
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put global window_animation_scale 0
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put global transition_animation_scale 0
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put global policy_control immersive.full=*
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put secure screensaver_enabled 0
     # Monet's overlays from before DeckardSystemUIRes turned it off.
-    exec_background - root root -- /system/bin/cmd overlay disable com.android.systemui:accent
-    exec_background - root root -- /system/bin/cmd overlay disable com.android.systemui:neutral
-    exec_background - root root -- /system/bin/cmd package set-home-activity org.marathonos.deckard.home/.HomeActivity
-    exec_background - root root -- /system/bin/pm disable com.android.launcher3
-    exec_background - root root -- /system/bin/pm disable com.android.wallpaper
-    exec_background - root root -- /system/bin/pm disable com.android.wallpaper.livepicker
-    exec_background - root root -- /system/bin/pm disable org.lineageos.backgrounds
-    exec_background - root root -- /system/bin/pm disable com.android.dreams.basic
-    exec_background - root root -- /system/bin/pm disable com.android.dreams.phototable
-    exec_background - root root -- /system/bin/pm disable com.android.egg
-    exec_background - root root -- /system/bin/pm disable com.android.printspooler
-    exec_background - root root -- /system/bin/pm disable com.android.bips
-    exec_background - root root -- /system/bin/pm disable com.android.printservice.recommendation
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/cmd overlay disable com.android.systemui:accent
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/cmd overlay disable com.android.systemui:neutral
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/cmd package set-home-activity org.marathonos.deckard.home/.HomeActivity
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable com.android.launcher3
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable com.android.wallpaper
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable com.android.wallpaper.livepicker
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable org.lineageos.backgrounds
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable com.android.dreams.basic
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable com.android.dreams.phototable
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable com.android.egg
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable com.android.printspooler
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable com.android.bips
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable com.android.printservice.recommendation

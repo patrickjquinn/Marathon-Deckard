@@ -3,6 +3,9 @@
 # as Android's init would compile it, plus marathon_host.cil, which leaves
 # the host (all of it in the kernel domain) unconfined.
 #   usage: build.sh <image root> <output>
+# It also writes the labels that go with it: <output dir>/file_contexts, which
+# deckard-containerd applies to the overlay, and Android's other contexts with
+# Marathon's added, in image/overlay/vendor/etc/selinux.
 #   <image root> holds the image's system/, system_ext/ and vendor/ (a
 #   mounted rootfs, or Android's own / from inside the container).
 # secilc: libsepol's (Fedora and Alpine package secilc), or Android's
@@ -23,4 +26,18 @@ done
 # Unknown kernel classes are allowed: Android's policy defines Android's
 # kernel's classes, and the host's kernel may have more.
 "$SECILC" -m -M true -G -N -U allow -c 33 "${inputs[@]}" "$here/marathon_host.cil" \
+	"$here/deckard.cil" \
 	-o "$OUT" -f /dev/null
+{
+	for f in "$E/plat_file_contexts" "$X/system_ext_file_contexts" \
+		"$R/system/product/etc/selinux/product_file_contexts" \
+		"$V/vendor_file_contexts"; do
+		[ ! -f "$f" ] || cat "$f"
+	done
+	cat "$here/deckard_file_contexts"
+} | sed -E 's/[[:space:]]+/ /g; /^ ?(#|$)/d' > "$(dirname "$OUT")/file_contexts"
+o=$here/../overlay/vendor/etc/selinux
+mkdir -p "$o"
+for f in file property service hwservice; do
+	{ cat "$V/vendor_${f}_contexts"; echo; cat "$here/deckard_${f}_contexts"; } > "$o/vendor_${f}_contexts"
+done

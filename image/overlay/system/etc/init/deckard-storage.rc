@@ -4,6 +4,7 @@
 # /data/media without its submounts, so they are bound there again once vold
 # has made it. Mounts there reach every app namespace (shared propagation).
 service deckard-storage /system/bin/deckard-storage
+    seclabel u:r:deckard_setup:s0
     class main
     user root
     group root

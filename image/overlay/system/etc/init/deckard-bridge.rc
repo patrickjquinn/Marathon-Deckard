@@ -5,11 +5,11 @@
 # notification assistant, Android posts at once instead of 200 ms later.
 # Toasts reach Marathon through an accessibility service.
 on property:sys.boot_completed=1
-    exec_background - root root -- /system/bin/cmd notification allow_listener org.marathonos.deckard.bridge/org.marathonos.deckard.bridge.BridgeService
-    exec_background - root root -- /system/bin/cmd notification allow_dnd org.marathonos.deckard.bridge
-    exec_background - root root -- /system/bin/settings put global heads_up_notifications_enabled 0
-    exec_background - root root -- /system/bin/settings put system sound_effects_enabled 0
-    exec_background - root root -- /system/bin/settings put system haptic_feedback_enabled 1
-    exec_background - root root -- /system/bin/settings put system notification_vibration_intensity 0
-    exec_background - root root -- /system/bin/cmd notification disallow_assistant android.ext.services/android.ext.services.notification.Assistant
-    exec_background - root root -- /system/bin/deckard-toasts
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/cmd notification allow_listener org.marathonos.deckard.bridge/org.marathonos.deckard.bridge.BridgeService
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/cmd notification allow_dnd org.marathonos.deckard.bridge
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put global heads_up_notifications_enabled 0
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put system sound_effects_enabled 0
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put system haptic_feedback_enabled 1
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put system notification_vibration_intensity 0
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/cmd notification disallow_assistant android.ext.services/android.ext.services.notification.Assistant
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/deckard-toasts

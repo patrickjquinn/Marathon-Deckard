@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Sat, 2 Jan 2027 09:40:00 +0000
+Subject: [PATCH] libselinux: Find selinuxfs, and declare is_selinux_enabled() for C++
+
+set_selinuxmnt() skipped its work while SELinux was off, and SELinux stayed
+off because of it. The hack macro's declaration also lacked C linkage.
+---
+diff --git a/libselinux/include/selinux/selinux.h b/libselinux/include/selinux/selinux.h
+--- a/libselinux/include/selinux/selinux.h
++++ b/libselinux/include/selinux/selinux.h
+@@ -7,6 +7,9 @@
+ #define SE_HACK
+ /* Deckard: skip SELinux only while the kernel runs none. With a policy loaded
+  * (and selinuxfs mounted), libselinux behaves as upstream's. */
++#ifdef __cplusplus
++extern "C"
++#endif
+ int is_selinux_enabled(void);
+ #define se_hack() if (is_selinux_enabled() <= 0) return
+ #define se_hack1(p) if (is_selinux_enabled() <= 0) return p
+diff --git a/libselinux/src/init.c b/libselinux/src/init.c
+--- a/libselinux/src/init.c
++++ b/libselinux/src/init.c
+@@ -139,7 +139,6 @@
+ 
+ void set_selinuxmnt(const char *mnt)
+ {
+-    se_hack();
+ 	selinux_mnt = strdup(mnt);
+ }
+ 
+-- 
+2.55.0
+

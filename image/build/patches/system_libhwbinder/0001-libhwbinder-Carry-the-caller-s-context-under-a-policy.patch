@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Sat, 2 Jan 2027 09:40:00 +0000
+Subject: [PATCH] libhwbinder: Carry the caller's context under a policy
+
+A kernel without a policy fails transactions that ask for it.
+---
+diff --git a/Parcel.cpp b/Parcel.cpp
+--- a/Parcel.cpp
++++ b/Parcel.cpp
+@@ -179,6 +179,13 @@
+     return out->writeObject(flat);
+ }
+ 
++// Deckard: a kernel without a policy has no contexts, and fails every
++// transaction that asks for one.
++static bool kernelHasPolicy() {
++    static const bool has = access("/sys/fs/selinux/enforce", F_OK) == 0 || errno == EACCES;
++    return has;
++}
++
+ status_t flatten_binder(const sp<ProcessState>& /*proc*/,
+     const sp<IBinder>& binder, Parcel* out)
+ {
+@@ -205,9 +212,8 @@
+             obj.flags = priority & FLAT_BINDER_FLAG_PRIORITY_MASK;
+             obj.flags |= FLAT_BINDER_FLAG_ACCEPTS_FDS | FLAT_BINDER_FLAG_INHERIT_RT;
+             obj.flags |= (policy & 3) << FLAT_BINDER_FLAG_SCHED_POLICY_SHIFT;
+-            if (local->isRequestingSid()) {
+-                // Disabled for Waydroid
+-                /*obj.flags |= FLAT_BINDER_FLAG_TXN_SECURITY_CTX;*/
++            if (local->isRequestingSid() && kernelHasPolicy()) {
++                obj.flags |= FLAT_BINDER_FLAG_TXN_SECURITY_CTX;
+             }
+             obj.hdr.type = BINDER_TYPE_BINDER;
+             obj.binder = reinterpret_cast<uintptr_t>(local->getWeakRefs());
+diff --git a/ProcessState.cpp b/ProcessState.cpp
+--- a/ProcessState.cpp
++++ b/ProcessState.cpp
+@@ -124,13 +124,19 @@
+     return getStrongProxyForHandle(0);
+ }
+ 
++// Deckard: a kernel without a policy has no contexts, and fails every
++// transaction that asks for one.
++static bool kernelHasPolicy() {
++    static const bool has = access("/sys/fs/selinux/enforce", F_OK) == 0 || errno == EACCES;
++    return has;
++}
++
+ void ProcessState::becomeContextManager()
+ {
+     AutoMutex _l(mLock);
+ 
+     flat_binder_object obj {
+-        // Disabled for Waydroid
+-        /*.flags = FLAT_BINDER_FLAG_TXN_SECURITY_CTX,*/
++        .flags = kernelHasPolicy() ? static_cast<__u32>(FLAT_BINDER_FLAG_TXN_SECURITY_CTX) : 0,
+     };
+ 
+     status_t result = ioctl(mDriverFD, BINDER_SET_CONTEXT_MGR_EXT, &obj);
+-- 
+2.55.0
+

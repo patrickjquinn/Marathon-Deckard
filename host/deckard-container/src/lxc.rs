@@ -2,7 +2,7 @@
 //! with the rootfs mounts and the network.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -157,12 +157,18 @@ impl Lxc {
         // Also over configs written before these changed (config_3).
         let uts = "lxc.uts.name=localhost";
         let hwaddr = "lxc.net.0.hwaddr=02:16:3e:f9:d3:03";
-        command::run(self.command(
-            "lxc-start",
-            &[
-                "-d", "-s", &include, "-s", uts, "-s", hwaddr, "-s", &cmdline, "--", "/init",
-            ],
-        ))?;
+        let mut args = vec![
+            "-d", "-s", &include, "-s", uts, "-s", hwaddr, "-s", &cmdline,
+        ];
+        // Android takes SELinux as running when it sees selinuxfs.
+        if crate::selinux::loaded(Path::new("/sys/fs/selinux")) {
+            args.extend([
+                "-s",
+                "lxc.mount.entry=/sys/fs/selinux sys/fs/selinux none bind 0 0",
+            ]);
+        }
+        args.extend(["--", "/init"]);
+        command::run(self.command("lxc-start", &args))?;
         self.wait_for(State::Running, Duration::from_secs(10))
     }
 
