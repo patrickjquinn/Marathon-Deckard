@@ -60,7 +60,8 @@ pub enum Outcome {
 }
 
 /// A loaded policy fills selinuxfs's `class` directory.
-fn loaded(selinuxfs: &Path) -> bool {
+#[must_use]
+pub fn loaded(selinuxfs: &Path) -> bool {
     fs::read_dir(selinuxfs.join("class")).is_ok_and(|mut entries| entries.next().is_some())
 }
 
