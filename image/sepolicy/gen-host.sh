@@ -12,3 +12,14 @@ cat <<'HEAD'
 HEAD
 grep -oE '^\(class [a-z0-9_]+' "$1" | cut -d' ' -f2 |
 	while read -r class; do echo "(allow kernel marathon_host_objects ($class (all)))"; done
+# Android narrows ioctls by command, and a rule about every domain covers the
+# kernel domain as well: say that the host may issue them all.
+grep -oE '^\(classcommon [a-z0-9_]+ (file|socket)\)' "$1" | cut -d' ' -f2 |
+	while read -r class; do
+		echo "(allowx kernel marathon_host_objects (ioctl $class ((range 0x0 0xffff))))"
+	done
+# The same for netlink's message types.
+grep -oE '^\(allowx [a-z0-9_]+ [a-z0-9_]+ \(nlmsg [a-z0-9_]+' "$1" | sed 's/.*(nlmsg //' | sort -u |
+	while read -r class; do
+		echo "(allowx kernel marathon_host_objects (nlmsg $class ((range 0x0 0xffff))))"
+	done

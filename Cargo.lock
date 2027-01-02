@@ -376,6 +376,7 @@ dependencies = [
  "futures-lite",
  "libc",
  "nix",
+ "regex",
  "rsbinder",
  "rustix",
  "serde",

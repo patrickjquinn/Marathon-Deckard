@@ -138,8 +138,7 @@ mod tests {
         assert_eq!(entries(&cache)?, 2);
         apply(&dir, &BTreeSet::new(), &data)?;
         assert_eq!(entries(&cache)?, 0);
-        apply(&dir, &nfc, &work.path().join("fresh"))
-            .expect_err("a missing data directory is an error");
+        assert!(apply(&dir, &nfc, &work.path().join("fresh")).is_err());
         Ok(())
     }
 }

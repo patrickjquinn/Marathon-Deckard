@@ -15,22 +15,22 @@
 # incident reports, storage stats, mDNS (netd starts mdnsd again when an app
 # asks for service discovery) and identity credentials.
 on property:sys.boot_completed=1
-    exec_background - root root -- /system/bin/settings put global device_provisioned 1
-    exec_background - root root -- /system/bin/settings put secure user_setup_complete 1
-    exec_background - root root -- /system/bin/device_config put activity_manager max_cached_processes 32
-    exec_background - root root -- /system/bin/sh -c "sleep 60; /system/bin/am kill-all; setprop ctl.stop adbd; setprop ctl.stop mdnsd"
-    exec_background - root root -- /system/bin/pm disable-user --user 0 org.lineageos.updater
-    exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.devicediagnostics
-    exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.healthconnect.controller
-    exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.health.connect.backuprestore
-    exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.adservices.api
-    exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.ondevicepersonalization.services
-    exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.federatedcompute.services
-    exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.rkpdapp
-    exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.devicelockcontroller
-    exec_background - root root -- /system/bin/pm disable-user --user 0 com.android.avatarpicker
-    exec_background - root root -- /system/bin/pm disable-user --user 0 org.lineageos.camelot
-    exec_background - root root -- /system/bin/pm disable-user --user 0 org.calyxos.backup.contacts
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put global device_provisioned 1
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/settings put secure user_setup_complete 1
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/device_config put activity_manager max_cached_processes 32
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/sh -c "sleep 60; /system/bin/am kill-all; setprop ctl.stop adbd; setprop ctl.stop mdnsd"
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 org.lineageos.updater
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 com.android.devicediagnostics
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 com.android.healthconnect.controller
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 com.android.health.connect.backuprestore
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 com.android.adservices.api
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 com.android.ondevicepersonalization.services
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 com.android.federatedcompute.services
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 com.android.rkpdapp
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 com.android.devicelockcontroller
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 com.android.avatarpicker
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 org.lineageos.camelot
+    exec_background u:r:deckard_setup:s0 root root -- /system/bin/pm disable-user --user 0 org.calyxos.backup.contacts
     setprop persist.traced.enable 0
     stop adb_root
     stop incidentd

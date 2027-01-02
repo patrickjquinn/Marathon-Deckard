@@ -1,0 +1,6 @@
+android.hardware.camera.provider.ICameraProvider/deckard/0 u:object_r:hal_camera_service:s0
+android.hardware.drm.IDrmFactory/widevine                  u:object_r:hal_drm_service:s0
+deckardhardware                                            u:object_r:deckard_service:s0
+deckardplatform                                            u:object_r:deckard_service:s0
+deckardusermonitor                                         u:object_r:deckard_service:s0
+deckardclipboard                                           u:object_r:deckard_service:s0

@@ -1,0 +1,9 @@
+on early-init
+   exec u:r:deckard_setup:s0 root root -- /vendor/bin/sh -c "[ -c /dev/host_hwbinder ] && setprop ctl.stop vendor.gralloc-2-0"
+
+on post-fs-data
+   # Create the directories used by the Wireless subsystem
+   mkdir /data/vendor/wifi 0771 wifi wifi
+   mkdir /data/vendor/wifi/wpa 0770 wifi wifi
+   mkdir /data/vendor/wifi/wpa/sockets 0770 wifi wifi
+   enable wpa_supplicant

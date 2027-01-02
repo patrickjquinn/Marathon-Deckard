@@ -1,0 +1,7 @@
+lineage.hardware.radio::IRadio                                          u:object_r:hal_lineage_backend_radio_hwservice:s0
+lineage.hardware.radio.config::IRadioConfig                             u:object_r:hal_lineage_backend_radio_config_hwservice:s0
+
+vendor.deckard.display::IDeckardDisplay u:object_r:hal_deckard_hwservice:s0
+vendor.deckard.task::IDeckardTask       u:object_r:hal_deckard_hwservice:s0
+vendor.deckard.window::IDeckardWindow   u:object_r:hal_deckard_hwservice:s0
+vendor.deckard.clipboard::IDeckardClipboard u:object_r:hal_deckard_hwservice:s0

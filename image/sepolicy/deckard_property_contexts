@@ -1,0 +1,9 @@
+deckard.             u:object_r:deckard_prop:s0
+persist.deckard.     u:object_r:deckard_prop:s0
+ro.deckard.          u:object_r:deckard_prop:s0
+ro.product.deckard.  u:object_r:deckard_prop:s0
+gralloc.gbm.device   u:object_r:deckard_prop:s0 exact string
+mesa.                u:object_r:deckard_prop:s0
+vendor.mesa.         u:object_r:deckard_prop:s0
+vendor.minigbm.      u:object_r:deckard_prop:s0
+persist.ffmpeg-codec2. u:object_r:deckard_prop:s0
