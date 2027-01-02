@@ -1,6 +1,5 @@
 # No Android chrome in Marathon: Android's home, launcher and pickers stay out
-# of sight, every app task fills its Marathon window (DeckardSystem's WindowFit), and
-# Android is dark.
+# of sight, and every app task fills its Marathon window (DeckardSystem's WindowFit).
 
 on init
     # Waydroid's hwcomposer maps no window for DeckardHome (Launcher3 is built in).
@@ -12,7 +11,6 @@ on property:sys.boot_completed=1
     # Marathon owns app/window transitions; Android presents the app directly.
     exec_background - root root -- /system/bin/settings put global window_animation_scale 0
     exec_background - root root -- /system/bin/settings put global transition_animation_scale 0
-    exec_background - root root -- /system/bin/cmd uimode night yes
     exec_background - root root -- /system/bin/settings put global policy_control immersive.full=*
     exec_background - root root -- /system/bin/settings put secure screensaver_enabled 0
     # Monet's overlays from before DeckardSystemUIRes turned it off.

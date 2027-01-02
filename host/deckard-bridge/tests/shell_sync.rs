@@ -24,10 +24,18 @@ struct Ambience(Arc<Mutex<String>>);
 #[interface(name = "org.marathonos.Shell.Ambience1")]
 impl Ambience {
     fn get_ambience(&self) -> HashMap<String, Value<'static>> {
-        HashMap::from([(
-            "/desktop/jolla/theme/color/highlight".into(),
-            Value::from(self.0.lock().unwrap().clone()),
-        )])
+        let highlight = self.0.lock().unwrap().clone();
+        let light = highlight == "#ff000000";
+        HashMap::from([
+            (
+                "/desktop/jolla/theme/color_scheme".into(),
+                Value::from(if light { "darkonlight" } else { "lightondark" }),
+            ),
+            (
+                "/desktop/jolla/theme/color/highlight".into(),
+                Value::from(highlight),
+            ),
+        ])
     }
 }
 
@@ -95,6 +103,21 @@ fn mirrors_ambience_into_data_deckard() -> TestResult {
             == Some("#ffff8a3d")
     })?;
     assert_eq!(colors(&palette)["system_neutral1_900"], "#ff040404");
+
+    let night = dir.path().join("deckard/night");
+    let bus = zbus::block_on(Connection::session())?;
+    shell_sync::sync_night(&bus, &night)?;
+    let reads = |want: &str| fs::read_to_string(&night).is_ok_and(|now| now == want);
+    wait_for("dark", || reads("yes\n"))?;
+    *highlight.lock().unwrap() = "#ff000000".into();
+    zbus::block_on(shell.emit_signal(
+        None::<&str>,
+        "/org/marathonos/Shell/Ambience",
+        "org.marathonos.Shell.Ambience1",
+        "AmbienceChanged",
+        &(HashMap::<String, Value<'static>>::new(),),
+    ))?;
+    wait_for("light", || reads("no\n"))?;
 
     Ok(())
 }
