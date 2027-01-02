@@ -130,37 +130,57 @@ pub fn set(path: &Path, label: &str) -> Result<()> {
         .map_err(|error| format!("label {} {label}: {error}", path.display()).into())
 }
 
-/// Labels `tree`, which Android sees at `mount` (empty for `/`).
+/// Whether `path` exists without a label; SELinux names that one itself.
+fn unlabeled(path: &Path) -> bool {
+    let mut label = [0; 256];
+    path.exists()
+        && lgetxattr(path, ATTRIBUTE, &mut label)
+            .map_or(true, |_| label.starts_with(b"u:object_r:unlabeled:s0\0"))
+}
+
+/// Where apps keep their data: installd labels those for each app.
+fn app_home(android: &str) -> bool {
+    let mut parts = android.split('/').skip(1);
+    match (parts.next(), parts.next()) {
+        (Some("data"), Some("data")) => parts.count() > 0,
+        (Some("data"), Some("user" | "user_de")) => parts.count() > 1,
+        _ => false,
+    }
+}
+
+/// Labels `tree`, which Android sees at `mount` (empty for `/`), its root
+/// last.
 ///
 /// # Errors
 /// A file cannot be read or labelled.
 pub fn tree(contexts: &Contexts, tree: &Path, mount: &str) -> Result<()> {
-    let mut pending = vec![(tree.to_path_buf(), mount.to_owned())];
-    while let Some((path, android)) = pending.pop() {
-        let file_type = fs::symlink_metadata(&path)?.file_type();
-        // A whiteout hides an image's file: nothing opens it.
-        if file_type.is_char_device() {
-            continue;
-        }
-        let seen = if android.is_empty() { "/" } else { &android };
-        if let Some(label) = contexts.label(seen, kind(file_type)) {
-            set(&path, label)?;
-        }
-        if file_type.is_dir() {
-            for entry in fs::read_dir(&path)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name = name.to_str().ok_or("file name is not UTF-8")?;
-                pending.push((entry.path(), format!("{android}/{name}")));
-            }
+    let file_type = fs::symlink_metadata(tree)?.file_type();
+    // A whiteout hides an image's file: nothing opens it.
+    if file_type.is_char_device() || app_home(mount) {
+        return Ok(());
+    }
+    if file_type.is_dir() {
+        for entry in fs::read_dir(tree)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            self::tree(
+                contexts,
+                &entry.path(),
+                &format!("{mount}/{}", name.to_string_lossy()),
+            )?;
         }
     }
-    Ok(())
+    let seen = if mount.is_empty() { "/" } else { mount };
+    match contexts.label(seen, kind(file_type)) {
+        Some(label) => set(tree, label),
+        None => Ok(()),
+    }
 }
 
 /// Labels what the host gives Android: the overlay, the layers over the
 /// images, and the home of Android's user, which Android skips when it
-/// labels /data because it takes it for encrypted.
+/// labels /data because it takes it for encrypted. Data from before SELinux
+/// has no labels at all, and Android opens some of it before it labels it.
 ///
 /// # Errors
 /// As for [`tree`].
@@ -176,6 +196,9 @@ pub fn apply(contexts: &Path, work: &Path, data: &Path) -> Result<()> {
             tree(&contexts, &layer, mount)?;
         }
     }
+    if unlabeled(data) || unlabeled(&data.join("misc/profiles/cur/0")) {
+        tree(&contexts, data, "/data")?;
+    }
     let home = data.join("user/0");
     if home.is_dir() {
         set(&home, "u:object_r:system_data_file:s0")?;
@@ -187,6 +210,23 @@ pub fn apply(contexts: &Path, work: &Path, data: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaves_app_data_to_installd() {
+        for home in ["/data/data/a.b", "/data/user/0/a.b", "/data/user_de/0/a.b"] {
+            assert!(app_home(home), "{home}");
+        }
+        for other in [
+            "",
+            "/data",
+            "/data/data",
+            "/data/user_de/0",
+            "/data/misc/keystore",
+            "/system/data/data/x",
+        ] {
+            assert!(!app_home(other), "{other}");
+        }
+    }
 
     #[test]
     fn picks_the_rule_android_picks() {

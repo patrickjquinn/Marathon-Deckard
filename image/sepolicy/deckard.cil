@@ -115,6 +115,7 @@
 (allow deckard_setup rootfs (dir (read open getattr)))
 (allow deckard_setup kmsg_device (chr_file (write open getattr)))
 (allow deckard_setup device (dir (read open search getattr)))
+(allow deckard_setup dev_type (chr_file (getattr)))
 (allow deckard_setup video_device (chr_file (read write open getattr ioctl)))
 (allow deckard_setup gpu_device (chr_file (read write open getattr ioctl map)))
 (allow deckard_setup system_file (file (entrypoint read open getattr execute execute_no_trans map)))
@@ -304,3 +305,18 @@
 ;; about creating it before it finds the image's own file, then ignores the no.
 (dontaudit netd system_file (dir (write add_name)))
 (dontaudit netd system_file (file (create)))
+
+;; The container sets no_new_privs, so a crashing program can't start
+;; crash_dump: it writes its own report, through tombstoned.
+(allow domain tombstoned_crash_socket (sock_file (write)))
+(allow domain tombstoned (unix_stream_socket (connectto)))
+(allow domain tombstoned (fd (use)))
+(allow tombstoned domain (fd (use)))
+(allow domain tombstone_data_file (file (getattr append write)))
+
+;; The container has its device nodes; ueventd can't make any.
+(dontaudit ueventd tmpfs (dir (write)))
+
+;; Data from before SELinux: these get the user's categories afterwards.
+(allow vold_prepare_subdirs checkin_data_file (dir (relabelfrom)))
+(allow vold_prepare_subdirs sdk_sandbox_system_data_file (dir (relabelfrom)))
