@@ -1,9 +1,8 @@
 //! Marathon's combined SELinux policy: Android's policy, with the host
 //! (everything in the `kernel` domain) unconfined. It is loaded here, just
-//! before Android starts, and only when `deckard.cfg` asks for it
-//! (`selinux = permissive` or `enforcing`). Nothing loads one at boot, so a bad
-//! policy can't stop the phone from booting, and any failure leaves Android
-//! starting as before.
+//! before Android starts, and enforces unless `deckard.cfg` says otherwise
+//! (`selinux = permissive` or `off`). Nothing loads one at boot, so a bad
+//! policy can't stop the phone from booting.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,11 +12,11 @@ use crate::Result;
 /// `deckard.cfg`'s `selinux`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    #[default]
     Off,
     /// The policy is loaded and SELinux logs what it would deny.
     Permissive,
     /// The policy is loaded and SELinux denies what it doesn't allow.
+    #[default]
     Enforcing,
 }
 
@@ -26,9 +25,9 @@ impl Mode {
     /// The value is not `off`, `permissive` or `enforcing`.
     pub fn from_config(value: Option<&str>) -> Result<Self> {
         match value {
-            None | Some("off") => Ok(Self::Off),
+            None | Some("enforcing") => Ok(Self::Enforcing),
             Some("permissive") => Ok(Self::Permissive),
-            Some("enforcing") => Ok(Self::Enforcing),
+            Some("off") => Ok(Self::Off),
             Some(other) => Err(format!("invalid selinux mode: {other}").into()),
         }
     }
@@ -128,10 +127,11 @@ mod tests {
     }
 
     #[test]
-    fn off_by_default_and_unknown_modes_are_rejected() -> Result<()> {
-        assert_eq!(Mode::from_config(None)?, Mode::Off);
+    fn enforces_by_default_and_unknown_modes_are_rejected() -> Result<()> {
+        assert_eq!(Mode::from_config(None)?, Mode::Enforcing);
         assert_eq!(Mode::from_config(Some("permissive"))?, Mode::Permissive);
         assert_eq!(Mode::from_config(Some("enforcing"))?, Mode::Enforcing);
+        assert_eq!(Mode::from_config(Some("off"))?, Mode::Off);
         assert!(Mode::from_config(Some("disabled")).is_err());
         let (_root, paths) = fixture("capability,landlock,selinux,bpf")?;
         assert_eq!(apply(Mode::Off, &paths)?, Outcome::Off);

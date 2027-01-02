@@ -22,8 +22,8 @@ host share it. `image/sepolicy/sepolicy` is that combined policy:
 ## Loading it
 
 deckard-containerd loads the policy just before Android starts, as
-`selinux` in `deckard.cfg` says: `enforcing`, `permissive` (denials are only
-logged) or `off`. It then labels what the host puts into Android and Android
+`selinux` in `deckard.cfg` says: `enforcing` (also when it says nothing),
+`permissive` (denials are only logged) or `off`. It then labels what the host puts into Android and Android
 doesn't label itself, from `file_contexts`: the overlay, Android's own changes
 over the images, the home of Android's user, and the host's `/dev/null`.
 
