@@ -4,15 +4,26 @@
 
 use std::cell::OnceCell;
 use std::fs;
-use std::os::unix::fs::FileTypeExt;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
 use regex::Regex;
-use rustix::fs::{XattrFlags, lgetxattr, lsetxattr};
+use rustix::fs::{
+    CWD, Gid, Mode, OFlags, Uid, XattrFlags, fchmod, fchown, fsetxattr, lgetxattr, lsetxattr,
+    mkdirat, openat,
+};
+use rustix::io::Errno;
 
 use crate::Result;
 
 const ATTRIBUTE: &str = "security.selinux";
+/// Android's `media_rw`, which owns shared storage.
+const MEDIA_RW: u32 = 1023;
+const FOLDER: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 
 struct Rule {
     spec: String,
@@ -177,10 +188,31 @@ pub fn tree(contexts: &Contexts, tree: &Path, mount: &str) -> Result<()> {
     }
 }
 
+/// Opens `name` in `parent`, making it unless it is there. Root does this in
+/// a folder the user owns, so it follows no links.
+fn folder(parent: &OwnedFd, name: &str, owner: u32, mode: u32, label: &str) -> Result<OwnedFd> {
+    let made = match mkdirat(parent, name, Mode::RWXU) {
+        Ok(()) => true,
+        Err(Errno::EXIST) => false,
+        Err(error) => return Err(error.into()),
+    };
+    let folder = openat(parent, name, FOLDER, Mode::empty())?;
+    if made {
+        let (uid, gid) = (Uid::from_raw(owner), Gid::from_raw(owner));
+        fchown(&folder, Some(uid), Some(gid))?;
+        fchmod(&folder, Mode::from_raw_mode(mode))?;
+    }
+    let label = format!("{label}\0");
+    fsetxattr(&folder, ATTRIBUTE, label.as_bytes(), XattrFlags::empty())?;
+    Ok(folder)
+}
+
 /// Labels what the host gives Android: the overlay, the layers over the
 /// images, and the home of Android's user, which Android skips when it
 /// labels /data because it takes it for encrypted. Data from before SELinux
 /// has no labels at all, and Android opens some of it before it labels it.
+/// The folders the host fills on a first start, before Android labels /data,
+/// are made here: what goes into them takes their label.
 ///
 /// # Errors
 /// As for [`tree`].
@@ -199,6 +231,30 @@ pub fn apply(contexts: &Path, work: &Path, data: &Path) -> Result<()> {
     if unlabeled(data) || unlabeled(&data.join("misc/profiles/cur/0")) {
         tree(&contexts, data, "/data")?;
     }
+    let owner = fs::metadata(data)?.uid();
+    let root = openat(CWD, data, FOLDER, Mode::empty())?;
+    folder(
+        &root,
+        "deckard",
+        owner,
+        0o755,
+        "u:object_r:deckard_data_file:s0",
+    )?;
+    tree(&contexts, &data.join("deckard"), "/data/deckard")?;
+    let media = folder(
+        &root,
+        "media",
+        MEDIA_RW,
+        0o770,
+        "u:object_r:media_userdir_file:s0",
+    )?;
+    folder(
+        &media,
+        "0",
+        MEDIA_RW,
+        0o770,
+        "u:object_r:media_rw_data_file:s0",
+    )?;
     let home = data.join("user/0");
     if home.is_dir() {
         set(&home, "u:object_r:system_data_file:s0")?;
