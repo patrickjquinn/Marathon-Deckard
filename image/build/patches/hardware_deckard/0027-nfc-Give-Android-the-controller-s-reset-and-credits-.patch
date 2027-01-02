@@ -1,0 +1,67 @@
+From 1246b0d8a1e8b5c1c17d56ea7dafa0d1e3e07365 Mon Sep 17 00:00:00 2001
+From: patrickjquinn <patrick.jm.quinn@gmail.com>
+Date: Sat, 2 Jan 2027 08:38:33 +0000
+Subject: [PATCH] nfc: Give Android the controller's reset and credits in order
+
+Opening the controller powers it on, which it reports with a CORE_RESET_NTF.
+When that reached Android after its own CORE_RESET_CMD, Android took it for
+the end of the reset, set the controller up twice, and hung or aborted.
+
+What the controller sent right after the post-init steps was dropped. When
+that was the HCI connection's credits, Android waited for them for good; they
+also have to follow HAL_NFC_POST_INIT_CPLT, on which it sets its credits up.
+---
+ nfc/Nfc.cpp | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/nfc/Nfc.cpp b/nfc/Nfc.cpp
+index 92fd1b0..479d330 100644
+--- a/nfc/Nfc.cpp
++++ b/nfc/Nfc.cpp
+@@ -22,6 +22,10 @@ bool isCoreResetNtf(const std::vector<uint8_t>& p) {
+     return p.size() >= 3 && p[0] == 0x60 && p[1] == 0x00;
+ }
+ 
++bool isCoreResetRsp(const std::vector<uint8_t>& p) {
++    return p.size() >= 3 && p[0] == 0x40 && p[1] == 0x00;
++}
++
+ }  // namespace
+ 
+ bool Nfc::openDevice() {
+@@ -63,6 +67,7 @@ void Nfc::closeDevice() {
+ 
+ void Nfc::readLoop(int fd, int stopFd) {
+     std::vector<uint8_t> buffer(kMaxPacket);
++    bool reset = false;
+     for (;;) {
+         struct pollfd fds[2] = {{fd, POLLIN, 0}, {stopFd, POLLIN, 0}};
+         if (poll(fds, 2, -1) < 0) {
+@@ -86,6 +91,10 @@ void Nfc::readLoop(int fd, int stopFd) {
+         // NCI 2.0 CORE_RESET_NTF: reason, status, version, manufacturer.
+         if (isCoreResetNtf(packet) && packet.size() >= 7) mManufacturer = packet[6];
+         if (isControllerNoise(mManufacturer, packet)) continue;
++        // Opening powers the controller on, which it reports as well. The
++        // client would take that for the end of the CORE_RESET it sends first.
++        if (isCoreResetRsp(packet)) reset = true;
++        if (!reset && isCoreResetNtf(packet)) continue;
+         if (mVerbose) LOG(INFO) << "rx " << n << " bytes, mt " << (packet[0] >> 5);
+         {
+             std::lock_guard<std::mutex> lock(mQuirkLock);
+@@ -182,9 +191,12 @@ ndk::ScopedAStatus Nfc::coreInitialized() {
+     {
+         std::lock_guard<std::mutex> lock(mQuirkLock);
+         mQuirkActive = false;
++        // What follows the last reply, such as the HCI credits, is the client's.
++        // It sets its credits up on this event, so they have to come after it.
++        callback->sendEvent(NfcEvent::POST_INIT_CPLT, ok ? NfcStatus::OK : NfcStatus::FAILED);
++        for (const auto& packet : mQuirkQueue) callback->sendData(packet);
+         mQuirkQueue.clear();
+     }
+-    callback->sendEvent(NfcEvent::POST_INIT_CPLT, ok ? NfcStatus::OK : NfcStatus::FAILED);
+     return ndk::ScopedAStatus::ok();
+ }
+ 
+-- 
+2.55.0
+
